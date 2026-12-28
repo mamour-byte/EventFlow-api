@@ -1,0 +1,40 @@
+import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../../infrastructure/database/database.module';
+import { OutboxModule } from '../../infrastructure/queue/outbox.module';
+import { PaymentsModule } from '../payments/payments.module';
+import { TicketTypesModule } from '../ticket-types/ticket-types.module';
+import { CancelOrderUseCase } from './application/use-cases/cancel-order/cancel-order.use-case';
+import { CreateOrderUseCase } from './application/use-cases/create-order/create-order.use-case';
+import { ExpireOrderUseCase } from './application/use-cases/expire-order/expire-order.use-case';
+import { GetOrderUseCase } from './application/use-cases/get-order/get-order.use-case';
+import { ORDER_REPOSITORY } from './domain/repositories/order.repository';
+import { OrderPricingService } from './domain/services/order-pricing.service';
+import { PrismaOrderRepository } from './infrastructure/persistence/prisma-order.repository';
+import { OrderAccessTokenService } from './infrastructure/services/order-access-token.service';
+import { OrderExpirationSweeper } from './infrastructure/services/order-expiration.sweeper';
+import { OrdersController } from './presentation/http/orders.controller';
+
+@Module({
+  imports: [
+    DatabaseModule,
+    TicketTypesModule,
+    PaymentsModule,
+    OutboxModule,
+  ],
+  controllers: [OrdersController],
+  providers: [
+    OrderPricingService,
+    OrderAccessTokenService,
+    CreateOrderUseCase,
+    GetOrderUseCase,
+    CancelOrderUseCase,
+    ExpireOrderUseCase,
+    OrderExpirationSweeper,
+    {
+      provide: ORDER_REPOSITORY,
+      useClass: PrismaOrderRepository,
+    },
+  ],
+  exports: [ExpireOrderUseCase],
+})
+export class OrdersModule {}

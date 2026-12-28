@@ -1,0 +1,20 @@
+{
+  "moduleFileExtensions": ["ts", "js", "json"],
+  "rootDir": "..",
+  "roots": ["<rootDir>/test/integration"],
+  "testEnvironment": "node",
+  "testRegex": "\\.integration-spec\\.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": ["<rootDir>/test/jest-transformer.cjs"]
+  },
+  "transformIgnorePatterns": [
+    "[\\\\/]node_modules[\\\\/](?!(?:@nestjs|fontkit|brotli|dfa|restructure|unicode-properties|unicode-trie|linebreak|png-js)[\\\\/])"
+  ],
+  "moduleNameMapper": {
+    "^(\\.{1,2}/.*)\\.js$": "$1"
+  },
+  "setupFiles": ["<rootDir>/test/integration/setup-env.ts"],
+  "globalSetup": "<rootDir>/test/integration/global-setup.ts",
+  "maxWorkers": 1,
+  "testTimeout": 120000
+}

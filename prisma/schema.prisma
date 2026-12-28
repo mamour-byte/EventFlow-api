@@ -1,0 +1,729 @@
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "cjs"
+  generatedFileExtension = "ts"
+  importFileExtension    = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum PlatformRole {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+}
+
+enum AuthProvider {
+  GOOGLE
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum OrganizerStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum OrganizerRole {
+  OWNER
+  ADMIN
+  STAFF
+  CHECKIN_AGENT
+}
+
+enum MembershipStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+enum EventType {
+  IN_PERSON
+  ONLINE
+  HYBRID
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+enum EventVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum TicketTypeStatus {
+  ACTIVE
+  INACTIVE
+  SOLD_OUT
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  EXPIRED
+  CANCELLED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  BICTORYS
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  EXPIRED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  WAVE
+  ORANGE_MONEY
+  FREE_MONEY
+  CARD
+  OTHER
+}
+
+enum RefundStatus {
+  INITIATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+enum TicketStatus {
+  ACTIVE
+  CHECKED_IN
+  CANCELLED
+  REFUNDED
+}
+
+enum CheckInResult {
+  ACCEPTED
+  ALREADY_USED
+  REJECTED
+}
+
+enum PromoDiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+enum PayoutStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
+}
+
+// ============================================================
+// 01. IDENTITY & AUTHENTICATION
+// ============================================================
+
+model User {
+  id              String       @id @default(uuid()) @db.Uuid
+  email           String       @unique @db.VarChar(320)
+  passwordHash    String?      @db.VarChar(255)
+  firstName       String?      @db.VarChar(100)
+  lastName        String?      @db.VarChar(100)
+  phone           String?      @db.VarChar(30)
+  avatarUrl       String?      @db.VarChar(2048)
+  platformRole    PlatformRole @default(USER)
+  status          UserStatus   @default(PENDING_VERIFICATION)
+  emailVerifiedAt DateTime?    @db.Timestamptz(3)
+  lastLoginAt     DateTime?    @db.Timestamptz(3)
+
+  authAccounts     AuthAccount[]
+  sessions         AuthSession[]
+  authTokens       AuthToken[]
+  memberships      OrganizerMember[]
+  orders           Order[]
+  checkIns         CheckIn[]
+  ticketsCheckedIn Ticket[]
+  refundsCreated   Refund[]              @relation("RefundCreatedBy")
+  invitationsSent  OrganizerInvitation[] @relation("InvitationInvitedBy")
+  auditLogs        AuditLog[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model AuthAccount {
+  id                String       @id @default(uuid()) @db.Uuid
+  userId            String       @db.Uuid
+  provider          AuthProvider
+  providerAccountId String       @db.VarChar(255)
+  providerEmail     String?      @db.VarChar(320)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model AuthSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique @db.VarChar(255)
+  expiresAt DateTime  @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+
+  ipAddress String? @db.VarChar(45)
+  userAgent String? @db.VarChar(512)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuthToken {
+  id         String           @id @default(uuid()) @db.Uuid
+  userId     String           @db.Uuid
+  purpose    AuthTokenPurpose
+  tokenHash  String           @unique @db.VarChar(255)
+  expiresAt  DateTime         @db.Timestamptz(3)
+  consumedAt DateTime?        @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+}
+
+// ============================================================
+// 02. ORGANIZERS & MEMBERSHIPS
+// ============================================================
+
+model Organizer {
+  id                String          @id @default(uuid()) @db.Uuid
+  name              String          @db.VarChar(180)
+  slug              String          @unique @db.VarChar(180)
+  description       String?         @db.Text
+  logoUrl           String?         @db.VarChar(2048)
+  coverImageUrl     String?         @db.VarChar(2048)
+  contactEmail      String?         @db.VarChar(320)
+  contactPhone      String?         @db.VarChar(30)
+  status            OrganizerStatus @default(PENDING_VERIFICATION)
+  commissionRateBps Int             @default(0)
+
+  members     OrganizerMember[]
+  events      Event[]
+  invitations OrganizerInvitation[]
+  payouts     Payout[]
+  auditLogs   AuditLog[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model OrganizerMember {
+  id          String           @id @default(uuid()) @db.Uuid
+  organizerId String           @db.Uuid
+  userId      String           @db.Uuid
+  role        OrganizerRole    @default(STAFF)
+  status      MembershipStatus @default(PENDING)
+  invitedAt   DateTime         @default(now()) @db.Timestamptz(3)
+  acceptedAt  DateTime?        @db.Timestamptz(3)
+
+  organizer Organizer @relation(fields: [organizerId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([organizerId, userId])
+  @@index([userId, status])
+  @@index([organizerId, role])
+}
+
+model OrganizerInvitation {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizerId     String        @db.Uuid
+  email           String        @db.VarChar(320)
+  role            OrganizerRole @default(STAFF)
+  tokenHash       String        @unique @db.VarChar(64)
+  expiresAt       DateTime      @db.Timestamptz(3)
+  acceptedAt      DateTime?     @db.Timestamptz(3)
+  revokedAt       DateTime?     @db.Timestamptz(3)
+  invitedByUserId String?       @db.Uuid
+
+  organizer Organizer @relation(fields: [organizerId], references: [id], onDelete: Cascade)
+  invitedBy User?     @relation("InvitationInvitedBy", fields: [invitedByUserId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([organizerId])
+  @@index([expiresAt])
+}
+
+// ============================================================
+// 03. EVENTS & CATEGORIES
+// ============================================================
+
+model Category {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String  @unique @db.VarChar(120)
+  slug        String  @unique @db.VarChar(140)
+  description String? @db.Text
+  imageUrl    String? @db.VarChar(2048)
+  isActive    Boolean @default(true)
+
+  events Event[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([isActive])
+}
+
+model Event {
+  id            String  @id @default(uuid()) @db.Uuid
+  organizerId   String  @db.Uuid
+  categoryId    String? @db.Uuid
+  title         String  @db.VarChar(200)
+  slug          String  @db.VarChar(200)
+  description   String? @db.Text
+  coverImageUrl String? @db.VarChar(2048)
+
+  type       EventType       @default(IN_PERSON)
+  status     EventStatus     @default(DRAFT)
+  visibility EventVisibility @default(PUBLIC)
+
+  venueName String?  @db.VarChar(180)
+  address   String?  @db.VarChar(255)
+  city      String?  @db.VarChar(120)
+  country   String   @default("Senegal") @db.VarChar(100)
+  latitude  Decimal? @db.Decimal(10, 7)
+  longitude Decimal? @db.Decimal(10, 7)
+  onlineUrl String?  @db.VarChar(2048)
+
+  startsAt    DateTime  @db.Timestamptz(3)
+  endsAt      DateTime  @db.Timestamptz(3)
+  timezone    String    @default("Africa/Dakar") @db.VarChar(64)
+  publishedAt DateTime? @db.Timestamptz(3)
+  cancelledAt DateTime? @db.Timestamptz(3)
+
+  organizer   Organizer    @relation(fields: [organizerId], references: [id], onDelete: Restrict)
+  category    Category?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  ticketTypes TicketType[]
+  orders      Order[]
+  tickets     Ticket[]
+  checkIns    CheckIn[]
+  promoCodes  PromoCode[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([organizerId, slug])
+  @@index([organizerId, status])
+  @@index([categoryId, status])
+  @@index([status, visibility, startsAt])
+  @@index([startsAt])
+}
+
+// ============================================================
+// 04. TICKET CONFIGURATION & INVENTORY
+// ============================================================
+
+model TicketType {
+  id               String           @id @default(uuid()) @db.Uuid
+  eventId          String           @db.Uuid
+  name             String           @db.VarChar(120)
+  description      String?          @db.Text
+  price            Int
+  currency         String           @default("XOF") @db.Char(3)
+  quantityTotal    Int
+  quantitySold     Int              @default(0)
+  quantityReserved Int              @default(0)
+  minPerOrder      Int              @default(1)
+  maxPerOrder      Int              @default(10)
+  salesStartAt     DateTime?        @db.Timestamptz(3)
+  salesEndAt       DateTime?        @db.Timestamptz(3)
+  status           TicketTypeStatus @default(ACTIVE)
+
+  event      Event       @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  orderItems OrderItem[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([eventId, name])
+  @@index([eventId, status])
+}
+
+// ============================================================
+// 05. ORDERS & ORDER ITEMS
+// ============================================================
+
+model Order {
+  id          String  @id @default(uuid()) @db.Uuid
+  reference   String  @unique @db.VarChar(40)
+  eventId     String  @db.Uuid
+  userId      String? @db.Uuid
+  promoCodeId String? @db.Uuid
+
+  buyerName  String  @db.VarChar(180)
+  buyerEmail String  @db.VarChar(320)
+  buyerPhone String? @db.VarChar(30)
+
+  status         OrderStatus @default(PENDING_PAYMENT)
+  currency       String      @default("XOF") @db.Char(3)
+  subtotalAmount Int
+  discountAmount Int         @default(0)
+  feeAmount      Int         @default(0)
+  totalAmount    Int
+
+  idempotencyKey  String? @db.VarChar(180)
+  accessTokenHash String? @unique @db.VarChar(64)
+
+  expiresAt   DateTime  @db.Timestamptz(3)
+  paidAt      DateTime? @db.Timestamptz(3)
+  cancelledAt DateTime? @db.Timestamptz(3)
+
+  event     Event      @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  promoCode PromoCode? @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
+
+  items    OrderItem[]
+  payments Payment[]
+  refunds  Refund[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([userId, createdAt])
+  @@index([eventId, status, createdAt])
+  @@index([eventId, createdAt])
+  @@index([status, expiresAt])
+  @@index([buyerEmail])
+}
+
+model OrderItem {
+  id           String @id @default(uuid()) @db.Uuid
+  orderId      String @db.Uuid
+  ticketTypeId String @db.Uuid
+
+  ticketName String @db.VarChar(120)
+  unitPrice  Int
+  quantity   Int
+  lineTotal  Int
+
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ticketType TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
+  tickets    Ticket[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([orderId, ticketTypeId])
+  @@index([ticketTypeId])
+}
+
+// ============================================================
+// 06. PAYMENTS, REFUNDS & WEBHOOKS
+// ============================================================
+
+model Payment {
+  id                    String          @id @default(uuid()) @db.Uuid
+  orderId               String          @db.Uuid
+  provider              PaymentProvider @default(BICTORYS)
+  providerReference     String?         @db.VarChar(180)
+  providerTransactionId String?         @unique @db.VarChar(180)
+
+  idempotencyKey String @unique @db.VarChar(180)
+
+  method   PaymentMethod?
+  status   PaymentStatus  @default(INITIATED)
+  amount   Int
+  currency String         @default("XOF") @db.Char(3)
+
+  checkoutUrl  String? @db.VarChar(2048)
+  instructions String? @db.Text
+
+  failureCode    String? @db.VarChar(100)
+  failureMessage String? @db.Text
+
+  providerMetadata Json?
+
+  initiatedAt DateTime  @default(now()) @db.Timestamptz(3)
+  paidAt      DateTime? @db.Timestamptz(3)
+
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  webhookEvents WebhookEvent[]
+  refunds       Refund[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([orderId, status])
+  @@index([status, updatedAt])
+  @@index([createdAt])
+}
+
+model Refund {
+  id               String       @id @default(uuid()) @db.Uuid
+  orderId          String       @db.Uuid
+  paymentId        String       @db.Uuid
+  amount           Int
+  currency         String       @default("XOF") @db.Char(3)
+  reason           String       @db.VarChar(500)
+  status           RefundStatus @default(INITIATED)
+  idempotencyKey   String       @unique @db.VarChar(180)
+  providerRefundId String?      @unique @db.VarChar(180)
+  failureMessage   String?      @db.Text
+  createdByUserId  String?      @db.Uuid
+  processedAt      DateTime?    @db.Timestamptz(3)
+
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  createdBy User?   @relation("RefundCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([orderId, status])
+  @@index([paymentId])
+  @@index([status, createdAt])
+}
+
+model WebhookEvent {
+  id              String          @id @default(uuid()) @db.Uuid
+  provider        PaymentProvider
+  externalEventId String          @db.VarChar(180)
+  eventType       String          @db.VarChar(120)
+  paymentId       String?         @db.Uuid
+
+  payload        Json
+  secretVerified Boolean       @default(false)
+  apiVerified    Boolean       @default(false)
+  status         WebhookStatus @default(RECEIVED)
+  attempts       Int           @default(0)
+  nextRetryAt    DateTime?     @db.Timestamptz(3)
+  lockedAt       DateTime?     @db.Timestamptz(3)
+
+  receivedAt      DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt     DateTime? @db.Timestamptz(3)
+  processingError String?   @db.Text
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, externalEventId])
+  @@index([paymentId])
+  @@index([status, nextRetryAt])
+}
+
+// ============================================================
+// 07. TICKETS & QR CODE
+// ============================================================
+
+model Ticket {
+  id          String @id @default(uuid()) @db.Uuid
+  eventId     String @db.Uuid
+  orderItemId String @db.Uuid
+
+  publicCode    String  @unique @db.VarChar(40)
+  qrTokenHash   String  @unique @db.VarChar(255)
+  pdfStorageKey String? @db.VarChar(512)
+
+  attendeeName  String? @db.VarChar(180)
+  attendeeEmail String? @db.VarChar(320)
+  attendeePhone String? @db.VarChar(30)
+
+  status TicketStatus @default(ACTIVE)
+
+  issuedAt          DateTime  @default(now()) @db.Timestamptz(3)
+  checkedInAt       DateTime? @db.Timestamptz(3)
+  checkedInByUserId String?   @db.Uuid
+
+  event       Event     @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  checkedInBy User?     @relation(fields: [checkedInByUserId], references: [id], onDelete: SetNull)
+  checkIns    CheckIn[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([orderItemId])
+  @@index([eventId, status])
+  @@index([status])
+  @@index([checkedInByUserId])
+}
+
+// ============================================================
+// 08. CHECK-IN & ACCESS CONTROL
+// ============================================================
+
+model CheckIn {
+  id              String        @id @default(uuid()) @db.Uuid
+  eventId         String        @db.Uuid
+  ticketId        String        @db.Uuid
+  scannedByUserId String?       @db.Uuid
+  result          CheckInResult
+
+  gateName         String? @db.VarChar(120)
+  deviceIdentifier String? @db.VarChar(180)
+
+  scannedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  event     Event  @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  ticket    Ticket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  scannedBy User?  @relation(fields: [scannedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([eventId, scannedAt])
+  @@index([eventId, result])
+  @@index([ticketId, scannedAt])
+  @@index([scannedByUserId, scannedAt])
+  @@index([result, scannedAt])
+}
+
+// ============================================================
+// 09. MARKETING, PAYOUTS & AUDIT
+// ============================================================
+
+model PromoCode {
+  id               String            @id @default(uuid()) @db.Uuid
+  eventId          String            @db.Uuid
+  code             String            @db.VarChar(40)
+  discountType     PromoDiscountType
+  discountValue    Int
+  maxRedemptions   Int?
+  redemptionsCount Int               @default(0)
+  startsAt         DateTime?         @db.Timestamptz(3)
+  endsAt           DateTime?         @db.Timestamptz(3)
+  isActive         Boolean           @default(true)
+
+  event  Event   @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  orders Order[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([eventId, code])
+  @@index([eventId, isActive])
+}
+
+model Payout {
+  id                  String         @id @default(uuid()) @db.Uuid
+  organizerId         String         @db.Uuid
+  amount              Int
+  currency            String         @default("XOF") @db.Char(3)
+  status              PayoutStatus   @default(PENDING)
+  destinationPhone    String         @db.VarChar(30)
+  destinationProvider PaymentMethod?
+  idempotencyKey      String         @unique @db.VarChar(180)
+  providerReference   String?        @unique @db.VarChar(180)
+  failureReason       String?        @db.Text
+  processedAt         DateTime?      @db.Timestamptz(3)
+
+  organizer Organizer @relation(fields: [organizerId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([organizerId, status])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id          String  @id @default(uuid()) @db.Uuid
+  actorUserId String? @db.Uuid
+  organizerId String? @db.Uuid
+  action      String  @db.VarChar(100)
+  entityType  String  @db.VarChar(80)
+  entityId    String  @db.VarChar(80)
+  before      Json?
+  after       Json?
+  ipAddress   String? @db.VarChar(45)
+
+  actor     User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  organizer Organizer? @relation(fields: [organizerId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([organizerId, createdAt])
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+}
+
+// ============================================================
+// 10. INFRASTRUCTURE: TRANSACTIONAL OUTBOX
+// ============================================================
+
+model OutboxEvent {
+  id               String       @id @default(uuid()) @db.Uuid
+  type             String       @db.VarChar(120)
+  aggregateType    String       @db.VarChar(80)
+  aggregateId      String       @db.VarChar(80)
+  payload          Json
+  deduplicationKey String?      @unique @db.VarChar(255)
+  status           OutboxStatus @default(PENDING)
+  attempts         Int          @default(0)
+  nextAttemptAt    DateTime     @default(now()) @db.Timestamptz(3)
+  lockedAt         DateTime?    @db.Timestamptz(3)
+  publishedAt      DateTime?    @db.Timestamptz(3)
+  lastError        String?      @db.Text
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt])
+  @@index([createdAt])
+}
