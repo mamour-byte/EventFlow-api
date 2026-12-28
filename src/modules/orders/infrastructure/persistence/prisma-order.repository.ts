@@ -69,6 +69,7 @@ export class PrismaOrderRepository implements OrderRepository {
         currency: input.currency,
         subtotalAmount: input.subtotalAmount,
         discountAmount: input.discountAmount,
+        commissionAmount: input.commissionAmount ?? 0,
         feeAmount: input.feeAmount,
         totalAmount: input.totalAmount,
         idempotencyKey: input.idempotencyKey ?? null,

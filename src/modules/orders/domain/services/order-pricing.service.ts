@@ -22,6 +22,7 @@ export interface PricingResult {
   currency: string;
   subtotalAmount: number;
   discountAmount: number;
+  commissionAmount: number;
   feeAmount: number;
   totalAmount: number;
   promoCodeId: string | null;
@@ -41,6 +42,7 @@ export class OrderPricingService {
   priceOrder(
     lines: PricedLineInput[],
     promo?: PromoSnapshot | null,
+    commissionRateBps = 0,
   ): PricingResult {
     if (lines.length === 0) {
       throw new Error('Une commande doit contenir au moins une ligne.');
@@ -69,6 +71,17 @@ export class OrderPricingService {
       discount = Money.of(Math.min(subtotal.amount, Math.max(0, rawDiscount)), currency);
     }
 
+    // Platform commission is deducted from organizer payout (not added to buyer price).
+    // Snapshot computed on net merchandise amount after discount.
+    const normalizedBps = Math.max(
+      0,
+      Math.min(10_000, Math.trunc(commissionRateBps)),
+    );
+    const commission = Money.of(
+      Math.floor(((subtotal.amount - discount.amount) * normalizedBps) / 10_000),
+      currency,
+    );
+
     const fee = Money.of(0, currency);
     const total = subtotal.subtract(discount).add(fee);
 
@@ -76,6 +89,7 @@ export class OrderPricingService {
       currency,
       subtotalAmount: subtotal.amount,
       discountAmount: discount.amount,
+      commissionAmount: commission.amount,
       feeAmount: fee.amount,
       totalAmount: total.amount,
       promoCodeId,

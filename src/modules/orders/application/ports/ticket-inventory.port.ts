@@ -35,4 +35,13 @@ export interface TicketInventoryPort {
     tx: TransactionContext,
     items: StockQuantityItem[],
   ): Promise<boolean>;
+
+  /**
+   * Decrements quantitySold (floored at 0) for refunded tickets and puts them back on sale
+   * (subject to caller policy: not called when event is cancelled or already ended).
+   */
+  restockRefunded(
+    tx: TransactionContext,
+    items: StockQuantityItem[],
+  ): Promise<void>;
 }

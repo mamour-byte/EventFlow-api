@@ -10,9 +10,14 @@ import { getAppOptions } from '../../../../../config/app.config';
 import type { Env } from '../../../../../config/env.validation';
 import {
   EventStatus,
+  EventVisibility,
   OrganizerStatus,
-  PromoDiscountType,
+  OrderStatus,
   TicketTypeStatus,
+} from '../../../../../generated/prisma/client.js';
+import type {
+  PaymentMethod,
+  PromoDiscountType,
 } from '../../../../../generated/prisma/client.js';
 import { PrismaService } from '../../../../../infrastructure/database/prisma.service';
 import {
@@ -20,26 +25,26 @@ import {
   TicketTypeUnavailableException,
 } from '../../../../../shared/errors/domain.exception';
 import { PaymentsService } from '../../../../payments/payments.service';
+import {
+  EventAlreadyEndedException,
+  EventNotPublicException,
+  PromoCodeUnavailableException,
+  TicketSalesEndedException,
+  TicketSalesNotStartedException,
+} from '../../../domain/exceptions/order-sale.exception';
 import { TICKET_INVENTORY_PORT } from '../../ports/ticket-inventory.port';
 import type { TicketInventoryPort } from '../../ports/ticket-inventory.port';
+import {
+  PROMO_CODE_INVENTORY_PORT,
+} from '../../ports/promo-code-inventory.port';
+import type { PromoCodeInventoryPort } from '../../ports/promo-code-inventory.port';
 import { OrderEntity } from '../../../domain/entities/order.entity';
 import { ORDER_REPOSITORY } from '../../../domain/repositories/order.repository';
 import type { OrderRepository } from '../../../domain/repositories/order.repository';
-import {
-  InvalidPromoCodeException,
-  OrderPricingService,
-} from '../../../domain/services/order-pricing.service';
+import { OrderPricingService } from '../../../domain/services/order-pricing.service';
 import { OrderReference } from '../../../domain/value-objects/order-reference.vo';
 import { OrderAccessTokenService } from '../../../infrastructure/services/order-access-token.service';
 import type { CreateOrderInput, CreateOrderResult } from './create-order.input';
-
-interface PromoWindowLike {
-  isActive: boolean;
-  startsAt: Date | null;
-  endsAt: Date | null;
-  maxRedemptions: number | null;
-  redemptionsCount: number;
-}
 
 @Injectable()
 export class CreateOrderUseCase {
@@ -48,6 +53,8 @@ export class CreateOrderUseCase {
     @Inject(ORDER_REPOSITORY) private readonly orders: OrderRepository,
     @Inject(TICKET_INVENTORY_PORT)
     private readonly inventory: TicketInventoryPort,
+    @Inject(PROMO_CODE_INVENTORY_PORT)
+    private readonly promoInventory: PromoCodeInventoryPort,
     private readonly pricing: OrderPricingService,
     private readonly accessTokens: OrderAccessTokenService,
     private readonly payments: PaymentsService,
@@ -77,9 +84,10 @@ export class CreateOrderUseCase {
         idempotencyKey,
       );
       if (existing) {
+        const order = await this.ensureZeroAmountCompleted(existing, input.method);
         return {
-          order: existing,
-          accessToken: this.accessTokens.derive(existing.id),
+          order,
+          accessToken: this.accessTokens.derive(order.id),
           replayed: true,
         };
       }
@@ -98,7 +106,11 @@ export class CreateOrderUseCase {
       created = await this.prisma.withTransaction(async (tx) => {
         const event = await tx.event.findUnique({
           where: { id: input.eventId },
-          include: { organizer: { select: { status: true } } },
+          include: {
+            organizer: {
+              select: { status: true, commissionRateBps: true },
+            },
+          },
         });
         if (!event) {
           throw new NotFoundException({
@@ -111,6 +123,12 @@ export class CreateOrderUseCase {
           event.organizer.status !== OrganizerStatus.ACTIVE
         ) {
           throw new EventNotPublishedException();
+        }
+        if (event.visibility === EventVisibility.PRIVATE) {
+          throw new EventNotPublicException();
+        }
+        if (event.endsAt.getTime() <= now.getTime()) {
+          throw new EventAlreadyEndedException();
         }
 
         const ticketTypeIds = normalizedItems.map((i) => i.ticketTypeId);
@@ -126,23 +144,22 @@ export class CreateOrderUseCase {
         const ttById = new Map(ticketTypes.map((tt) => [tt.id, tt]));
         const pricedLines = normalizedItems.map((item) => {
           const tt = ttById.get(item.ticketTypeId)!;
-          if (tt.status !== TicketTypeStatus.ACTIVE) {
+          // SOLD_OUT is allowed through to reserveStock so stock races return INSUFFICIENT_STOCK
+          // and concurrent releases of reservations can still be used.
+          if (
+            tt.status !== TicketTypeStatus.ACTIVE &&
+            tt.status !== TicketTypeStatus.SOLD_OUT
+          ) {
             throw new TicketTypeUnavailableException(
               `Le billet "${tt.name}" n'est pas en vente.`,
               { ticketTypeId: tt.id },
             );
           }
           if (tt.salesStartAt && tt.salesStartAt.getTime() > now.getTime()) {
-            throw new TicketTypeUnavailableException(
-              `La vente des billets "${tt.name}" n'a pas encore commencé.`,
-              { ticketTypeId: tt.id },
-            );
+            throw new TicketSalesNotStartedException(tt.id, tt.name);
           }
-          if (tt.salesEndAt && tt.salesEndAt.getTime() < now.getTime()) {
-            throw new TicketTypeUnavailableException(
-              `La vente des billets "${tt.name}" est terminée.`,
-              { ticketTypeId: tt.id },
-            );
+          if (tt.salesEndAt && tt.salesEndAt.getTime() <= now.getTime()) {
+            throw new TicketSalesEndedException(tt.id, tt.name);
           }
           if (
             item.quantity < tt.minPerOrder ||
@@ -162,10 +179,9 @@ export class CreateOrderUseCase {
           };
         });
 
-        // Atomic conditional reservation (sorted by ticketTypeId inside adapter).
+        // Lock order discipline: Order (if any) -> TicketType (sorted) -> PromoCode.
         await this.inventory.reserveStock(tx, normalizedItems);
 
-        // Optional promo code validation (never trust client amounts).
         let promoSnapshot: {
           id: string;
           code: string;
@@ -174,21 +190,22 @@ export class CreateOrderUseCase {
         } | null = null;
         if (input.promoCode?.trim()) {
           const code = input.promoCode.trim().toUpperCase();
-          const promo = await tx.promoCode.findUnique({
-            where: { eventId_code: { eventId: input.eventId, code } },
+          const reserved = await this.promoInventory.reserveRedemption(tx, {
+            eventId: input.eventId,
+            code,
+            now,
           });
-          if (!promo || !this.isPromoUsable(promo, now)) {
-            throw new InvalidPromoCodeException();
+          if (!reserved) {
+            throw new PromoCodeUnavailableException();
           }
-          promoSnapshot = {
-            id: promo.id,
-            code: promo.code,
-            discountType: promo.discountType,
-            discountValue: promo.discountValue,
-          };
+          promoSnapshot = reserved;
         }
 
-        const price = this.pricing.priceOrder(pricedLines, promoSnapshot);
+        const price = this.pricing.priceOrder(
+          pricedLines,
+          promoSnapshot,
+          event.organizer.commissionRateBps,
+        );
 
         return this.orders.create(tx, {
           id: orderId,
@@ -201,6 +218,7 @@ export class CreateOrderUseCase {
           currency: price.currency,
           subtotalAmount: price.subtotalAmount,
           discountAmount: price.discountAmount,
+          commissionAmount: price.commissionAmount,
           feeAmount: price.feeAmount,
           totalAmount: price.totalAmount,
           idempotencyKey: idempotencyKey ?? null,
@@ -214,23 +232,29 @@ export class CreateOrderUseCase {
             lineTotal: line.unitPrice * line.quantity,
           })),
         });
-      });
+      }, { timeoutMs: 30_000, maxWaitMs: 30_000 });
     } catch (error) {
       // Concurrency-safe idempotency fallback:
       // PostgreSQL raises 23505/P2002 only AFTER the concurrent conflicting transaction commits,
       // and the stock reservation in THIS transaction was rolled back.
+      const errCode = (error as { code?: string } | null)?.code;
+      const metaCode = (error as { meta?: { code?: string } } | null)?.meta?.code;
       if (
         idempotencyKey &&
-        (error as { code?: string } | null)?.code === 'P2002'
+        (errCode === 'P2002' || errCode === '23505' || metaCode === '23505')
       ) {
         const concurrent = await this.orders.findByBuyerAndIdempotencyKey(
           buyerEmail,
           idempotencyKey,
         );
         if (concurrent) {
+          const order = await this.ensureZeroAmountCompleted(
+            concurrent,
+            input.method,
+          );
           return {
-            order: concurrent,
-            accessToken: this.accessTokens.derive(concurrent.id),
+            order,
+            accessToken: this.accessTokens.derive(order.id),
             replayed: true,
           };
         }
@@ -239,24 +263,46 @@ export class CreateOrderUseCase {
     }
 
     // External charge initiation AFTER commit (never holds stock/DB transaction open over network).
-    await this.payments.initiatePayment({
-      orderId: created.id,
-      method: input.method,
-    });
+    const order = await this.startPaymentAfterCommit(created, input.method);
 
-    return { order: created, accessToken, replayed: false };
+    return { order, accessToken, replayed: false };
   }
 
-  private isPromoUsable(promo: PromoWindowLike, now: Date): boolean {
-    if (!promo.isActive) return false;
-    if (promo.startsAt && promo.startsAt.getTime() > now.getTime()) return false;
-    if (promo.endsAt && promo.endsAt.getTime() < now.getTime()) return false;
-    if (
-      promo.maxRedemptions !== null &&
-      promo.redemptionsCount >= promo.maxRedemptions
-    ) {
-      return false;
+  private async startPaymentAfterCommit(
+    created: OrderEntity,
+    method: PaymentMethod,
+  ): Promise<OrderEntity> {
+    if (created.totalAmount === 0) {
+      await this.payments.completeZeroAmountOrder({
+        orderId: created.id,
+        method,
+      });
+      return (await this.orders.findById(created.id)) ?? created;
     }
-    return true;
+    await this.payments.initiatePayment({
+      orderId: created.id,
+      method,
+    });
+    return created;
+  }
+
+  private async ensureZeroAmountCompleted(
+    order: OrderEntity,
+    method: PaymentMethod,
+  ): Promise<OrderEntity> {
+    if (
+      order.totalAmount === 0 &&
+      (order.status === OrderStatus.PENDING_PAYMENT ||
+        order.status === OrderStatus.PAID)
+    ) {
+      // Idempotent in DB when already PAID; drains Outbox synchronously with the fake
+      // driver so concurrent replays always observe the issued tickets.
+      await this.payments.completeZeroAmountOrder({
+        orderId: order.id,
+        method,
+      });
+      return (await this.orders.findById(order.id)) ?? order;
+    }
+    return order;
   }
 }

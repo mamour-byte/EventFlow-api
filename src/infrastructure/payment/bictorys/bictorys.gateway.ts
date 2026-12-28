@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../../config/env.validation';
@@ -9,6 +10,7 @@ import type {
   ProviderTransactionDetails,
   RefundInput,
   RefundResult,
+  RefundStatusResult,
 } from '../payment-gateway.port';
 import { BictorysClient } from './bictorys.client';
 import {
@@ -85,11 +87,56 @@ export class BictorysGateway implements PaymentGateway {
   }
 
   async refund(input: RefundInput): Promise<RefundResult> {
-    await this.client.refundTransaction(input.providerTransactionId);
+    // Bictorys PUT /transactions/{transactionId}/refund:
+    // - no body, 202 Accepted (asynchronous), refunds the transaction on the PSP side.
+    // - `refund` always returns 'pending' here; SUCCEEDED is only applied after
+    //   server-to-server verification (webhook `refunded` or reconciliation getTransaction).
+    const { status, data } = await this.client.refundTransaction(
+      input.providerTransactionId,
+      input.idempotencyKey,
+    );
+
+    const digest = createHash('sha256')
+      .update(input.idempotencyKey, 'utf8')
+      .digest('hex')
+      .slice(0, 16);
+    const base = input.providerTransactionId.slice(0, 150);
+    const providerRefundId = `${base}:refund:${digest}`;
+
     return {
-      providerRefundId: `${input.providerTransactionId}:refund:${input.idempotencyKey}`,
+      providerRefundId,
       status: 'pending',
-      raw: { accepted: true, transactionId: input.providerTransactionId },
+      raw: {
+        httpStatus: status,
+        accepted: true,
+        transactionId: input.providerTransactionId,
+        amount: input.amount,
+        currency: input.currency,
+        ...(Object.keys(data).length > 0 ? { response: data } : {}),
+      },
+    };
+  }
+
+  async getRefund(input: RefundInput): Promise<RefundStatusResult> {
+    const details = await this.getTransaction(input.providerTransactionId);
+    const raw = details.raw;
+    const refundedAmountRaw = Number(raw.refundedAmount ?? 0);
+    const explicitlyRefunded =
+      details.status === 'refunded' ||
+      raw.isRefunded === true ||
+      (typeof raw.refundedAt === 'string' && raw.refundedAt.length > 0) ||
+      (Number.isFinite(refundedAmountRaw) &&
+        refundedAmountRaw > 0 &&
+        refundedAmountRaw >= input.amount);
+
+    return {
+      status: explicitlyRefunded ? 'succeeded' : 'pending',
+      amount: explicitlyRefunded
+        ? Number.isFinite(refundedAmountRaw) && refundedAmountRaw > 0
+          ? refundedAmountRaw
+          : input.amount
+        : null,
+      raw: details.raw,
     };
   }
 }

@@ -20,6 +20,7 @@ export interface OrderEntityProps {
   currency: string;
   subtotalAmount: number;
   discountAmount: number;
+  commissionAmount: number;
   feeAmount: number;
   totalAmount: number;
   idempotencyKey: string | null;
@@ -45,6 +46,7 @@ export class OrderEntity {
   readonly currency: string;
   readonly subtotalAmount: number;
   readonly discountAmount: number;
+  readonly commissionAmount: number;
   readonly feeAmount: number;
   readonly totalAmount: number;
   readonly idempotencyKey: string | null;

@@ -7,10 +7,14 @@ import {
   HttpCode,
   Param,
   Post,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { OrderStatus } from '../../../../generated/prisma/client.js';
 import { PaymentsService } from '../../../payments/payments.service';
+import { TicketsService } from '../../../tickets/tickets.service';
 import { CancelOrderUseCase } from '../../application/use-cases/cancel-order/cancel-order.use-case';
 import { CreateOrderUseCase } from '../../application/use-cases/create-order/create-order.use-case';
 import { GetOrderUseCase } from '../../application/use-cases/get-order/get-order.use-case';
@@ -36,6 +40,7 @@ export class OrdersController {
     private readonly getOrder: GetOrderUseCase,
     private readonly cancelOrder: CancelOrderUseCase,
     private readonly payments: PaymentsService,
+    private readonly tickets: TicketsService,
   ) {}
 
   @Post()
@@ -81,6 +86,14 @@ export class OrdersController {
       reference,
       accessToken,
     );
+    if (order.totalAmount === 0) {
+      await this.payments.completeZeroAmountOrder({
+        orderId: order.id,
+        method: body.method,
+      });
+      const view = await this.getOrder.getViewById(order.id);
+      return OrderPresenter.toHttp(view);
+    }
     if (order.status !== OrderStatus.PENDING_PAYMENT) {
       throw new OrderNotPayableException(
         `La commande n'est pas en attente de paiement (statut: ${order.status}).`,
@@ -96,6 +109,26 @@ export class OrdersController {
     });
     const view = await this.getOrder.getViewById(order.id);
     return OrderPresenter.toHttp(view);
+  }
+
+  @Get(':reference/tickets/:publicCode/pdf')
+  async ticketPdf(
+    @Param('reference') reference: string,
+    @Param('publicCode') publicCode: string,
+    @Res({ passthrough: true }) res: Response,
+    @Headers('x-order-access-token') token?: string | string[],
+  ): Promise<StreamableFile> {
+    const accessToken = Array.isArray(token) ? token[0] : token;
+    const order = await this.getOrder.assertOwnershipAndGetEntity(
+      reference,
+      accessToken,
+    );
+    const pdf = await this.tickets.getOrderTicketPdf(order.id, publicCode);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(pdf, {
+      type: 'application/pdf',
+      disposition: `inline; filename="${publicCode}.pdf"`,
+    });
   }
 
   @Post(':reference/cancel')

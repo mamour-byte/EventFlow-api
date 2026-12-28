@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { PaymentStatus, WebhookStatus } from '../../generated/prisma/client.js';
+import {
+  PaymentStatus,
+  RefundStatus,
+  WebhookStatus,
+} from '../../generated/prisma/client.js';
 import type { Env } from '../../config/env.validation';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { PaymentsService } from './payments.service';
@@ -29,7 +33,11 @@ export class PaymentsReconciliationService {
    * Safe to call from multiple instances: every state transition is guarded
    * by Order row locks + idempotency keys. Network calls run outside DB locks.
    */
-  async reconcileNow(): Promise<{ paymentsChecked: number; webhooksRetried: number }> {
+  async reconcileNow(): Promise<{
+    paymentsChecked: number;
+    refundsChecked: number;
+    webhooksRetried: number;
+  }> {
     const now = new Date();
     const staleBefore = new Date(
       now.getTime() - STALE_PAYMENT_MINUTES * 60_000,
@@ -52,6 +60,32 @@ export class PaymentsReconciliationService {
       } catch (error) {
         this.logger.warn(
           `Réconciliation paiement ${payment.id} échouée: ${error instanceof Error ? error.message : 'erreur'}`,
+        );
+      }
+    }
+
+    const staleRefunds = await this.prisma.refund.findMany({
+      where: {
+        OR: [
+          { status: RefundStatus.PENDING },
+          {
+            status: RefundStatus.INITIATED,
+            createdAt: { lte: staleBefore },
+          },
+        ],
+        payment: { providerTransactionId: { not: null } },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: BATCH_LIMIT,
+      select: { id: true },
+    });
+
+    for (const refund of staleRefunds) {
+      try {
+        await this.paymentsService.reconcileRefund(refund.id);
+      } catch (error) {
+        this.logger.warn(
+          `Réconciliation remboursement ${refund.id} échouée: ${error instanceof Error ? error.message : 'erreur'}`,
         );
       }
     }
@@ -80,6 +114,7 @@ export class PaymentsReconciliationService {
 
     return {
       paymentsChecked: stalePayments.length,
+      refundsChecked: staleRefunds.length,
       webhooksRetried: retryableEvents.length,
     };
   }

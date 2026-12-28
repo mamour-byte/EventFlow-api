@@ -1,6 +1,22 @@
 # EventFlow API
 
-API de billetterie au Sénégal (NestJS 12, PostgreSQL 17, Prisma 7.10.1, Redis 7) avec paiement Mobile Money (Wave / Orange Money via Bictorys), réservation atomique de stock, webhooks idempotents, émission de billets PDF + QR et envoi de notifications asynchrone via **Transactional Outbox**.
+API de billetterie au Sénégal (NestJS 12, PostgreSQL 17, Prisma 7.10.1, Redis 7) avec paiement Mobile Money (Wave / Orange Money / Free Money via Bictorys), réservation atomique de stock et de quotas promo, webhooks idempotents vérifiés serveur-à-serveur, remboursements partiels/totaux cohérents (moteur métier), émission de billets PDF + QR et envoi de notifications email asynchrones via **Transactional Outbox**.
+
+## Fonctionnalités livrées (Phase 0 — cœur transactionnel)
+
+- **Gardes de vente à la création de commande** (toutes en `409` métier) : événement `PUBLISHED` d'un organisateur `ACTIVE` et `PUBLIC` (`EVENT_NOT_PUBLIC` si privé), événement non terminé (`EVENT_ALREADY_ENDED`), tarif `ACTIVE` ou `SOLD_OUT` (`TICKET_TYPE_UNAVAILABLE` si `INACTIVE`), fenêtres de vente `salesStartAt`/`salesEndAt` (`TICKET_SALES_NOT_STARTED` / `TICKET_SALES_ENDED`), bornes `minPerOrder`/`maxPerOrder` agrégées par tarif.
+- **Stock et `SOLD_OUT`** : réservation SQL conditionnelle atomique triée par `ticketTypeId` (aucune survente, `INSUFFICIENT_STOCK` en cas d'épuisement même sur un tarif déjà marqué `SOLD_OUT`), synchronisation automatique `TicketType.status` `ACTIVE ↔ SOLD_OUT` sans jamais modifier un tarif `INACTIVE`.
+- **Codes promo atomiques** (`PERCENTAGE` 1–100 et `FIXED_AMOUNT`) : quota réservé à la création (`PROMO_CODE_UNAVAILABLE` si épuisé/expiré/inactif) et libéré uniquement sur transition effective `PENDING_PAYMENT → EXPIRED | CANCELLED`, jamais sur une commande `PAID`.
+- **Commandes à 0 XOF** (promo 100 % ou billets gratuits) : confirmées directement `PAID` avec un `Payment` `SUCCEEDED` `amount = 0` (`method` conservée, clé `zero:<orderId>`), **sans appel au PSP**, billets émis et quota promo consommé. Même en concurrence (replays de la même `Idempotency-Key`), toutes les réponses `201` contiennent les billets émis.
+- **Commission organisateur figée** : `commissionAmount = floor((subtotal - discount) * commissionRateBps / 10000)` stockée sur `Order` et exposée par l'API (`feeAmount = 0`, `totalAmount` inchangé — la commission sera déduite des reversements en Phase 5).
+- **Remboursements — moteur métier `PaymentsService.requestRefund` (aucune route HTTP avant la Phase 2)** : allocation proportionnelle exacte au XOF indépendante du lot (`RefundTicket` + index unique partiel anti-double remboursement par billet), gardes ordonnées sous verrou (`PAYMENT_NOT_REFUNDABLE`, `REFUND_AMOUNT_EXHAUSTED`, `TICKET_NOT_REFUNDABLE`), idempotence concurrente avec coalescence de l'appel PSP, non-rétrogradation `Payment`/`Order` (`PARTIALLY_REFUNDED`/`REFUNDED`), remise en vente du stock avant fin d'événement (sauf `restock: false` ou événement annulé), synchronisation des remboursements manuels Bictorys et réconciliation planifiée. Côté Bictorys réel, `PUT /transactions/{id}/refund` (`202` asynchrone, sans clé d'idempotence PSP) n'est confirmé `SUCCEEDED` qu'après preuve API/webhook.
+- **4 emails en français via l'Outbox** (chaque type émis a son handler, 0 `FAILED`) : `tickets.issued` (seul avec pièces jointes PDF), `order.cancelled`, `order.expired`, `refund.succeeded`. En développement, `DevMailerService` écrit le HTML brut (`.html`) et le message MIME complet (`.eml` avec `To:` en clair et PJ PDF base64).
+- **PDF de billets sécurisés** (billets `ACTIVE` ou `CHECKED_IN` uniquement ; `REFUNDED`/`CANCELLED` refusés en `409 TICKET_NOT_VALID`) :
+  - `GET /api/v1/orders/:reference/tickets/:publicCode/pdf` avec header `x-order-access-token` (billet d'une autre commande → `404 TICKET_NOT_FOUND`, aucun `qrToken` dans l'URL — **route recommandée**) ;
+  - `GET /api/v1/tickets/:publicCode/pdf?token=<qrToken>` (route historique conservée, `token` jamais loggué car la query string est exclue des logs et du `path` d'erreur).
+  - Les deux renvoient `Cache-Control: private, no-store`. À l'émission, le QR PNG est aussi sauvegardé (`storage/tickets/<publicCode>.qr.png`).
+
+## Prérequis
 
 ## Prérequis
 
@@ -71,17 +87,23 @@ Pour tester le **vrai sandbox Bictorys**, passer `PAYMENT_DRIVER=bictorys`, rens
 
 ## Tests et qualité
 
+**Prérequis d'exécution** : PostgreSQL 17 local actif **et Redis 7 démarré** (`docker compose up -d redis`, avec Docker Desktop lancé).
+- `npm run test:e2e` démarre l'application complète et vérifie notamment `GET /ready`, qui interroge à la fois PostgreSQL (`SELECT 1`) et Redis (`PING`) : **sans Redis sur `localhost:6379`, `/ready` renvoie `503` et le test e2e échoue** (comportement voulu).
+- `npm run test:integration` utilise PostgreSQL uniquement (pas besoin de Redis car `THROTTLE_ENABLED=false` en test), mais exige PostgreSQL actif.
+
 ```bash
-npm test                  # tests unitaires (*.spec.ts)
-npm run test:e2e          # tests e2e socle
-npm run test:integration  # tests d'intégration et de concurrence sur PostgreSQL (base eventflow_test)
-npm run lint              # oxlint type-aware
-npm run build             # vérification TypeScript de production
+npm test -- --runInBand    # tests unitaires (*.spec.ts) — sans base ni Redis
+npm run test:integration   # intégration + concurrence réelle sur PostgreSQL (base eventflow_test)
+npm run test:e2e           # e2e HTTP du socle — exige PostgreSQL + Redis actifs
+npm run lint               # oxlint type-aware
+npm run build              # build NestJS de production
+npx tsc --noEmit -p tsconfig.json
 ```
 
-Les tests d'intégration créent/migrent automatiquement la base `eventflow_test` (jamais `eventflow_db`) et exécutent de vraies transactions PostgreSQL concurrentes (survente, webhooks concurrents, expirations, paiements tardifs, bout en bout HTTP).
+Les tests d'intégration et e2e créent/migrent et réinitialisent automatiquement la base **`eventflow_test`** uniquement (`resetDatabase` refuse toute autre base — **`eventflow_db` n'est jamais touchée**). Ils exécutent de vraies transactions PostgreSQL concurrentes : survente stock/promo, webhooks concurrents et rejoués, expirations/annulations, paiements tardifs hors stock, commandes gratuites à 0 XOF en parallèle, remboursements partiels/totaux et idempotence concurrente de `requestRefund`, PDF/emails/erreurs SQL Prisma 7 et bout en bout HTTP.
 
 ## Documentation
 
-- [docs/architecture.md](docs/architecture.md) : graphe Mermaid des modules corrigé, frontières, machine à états, stratégie de sécurité Bictorys et Outbox.
+- [docs/architecture.md](docs/architecture.md) : graphe Mermaid des modules, frontières, machine à états, gardes de vente/promo/stock, remboursements, PDF, sécurité Bictorys, Outbox et mapping des erreurs SQL Prisma 7.
+- [docs/plan-implementation.md](docs/plan-implementation.md) : feuille de route des phases (Phase 0 / jalon M1 livré ; Phases 1 à 6 à venir, dont exposition HTTP des remboursements en Phase 2).
 - [AGENTS.md](AGENTS.md) : conventions NestJS du projet.

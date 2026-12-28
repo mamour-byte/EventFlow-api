@@ -425,12 +425,13 @@ model Order {
   buyerEmail String  @db.VarChar(320)
   buyerPhone String? @db.VarChar(30)
 
-  status         OrderStatus @default(PENDING_PAYMENT)
-  currency       String      @default("XOF") @db.Char(3)
-  subtotalAmount Int
-  discountAmount Int         @default(0)
-  feeAmount      Int         @default(0)
-  totalAmount    Int
+  status           OrderStatus @default(PENDING_PAYMENT)
+  currency         String      @default("XOF") @db.Char(3)
+  subtotalAmount   Int
+  discountAmount   Int         @default(0)
+  commissionAmount Int         @default(0)
+  feeAmount        Int         @default(0)
+  totalAmount      Int
 
   idempotencyKey  String? @db.VarChar(180)
   accessTokenHash String? @unique @db.VarChar(64)
@@ -532,9 +533,10 @@ model Refund {
   createdByUserId  String?      @db.Uuid
   processedAt      DateTime?    @db.Timestamptz(3)
 
-  order     Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  createdBy User?   @relation("RefundCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  order        Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  payment      Payment        @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  createdBy    User?          @relation("RefundCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  refundTickets RefundTicket[]
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -542,6 +544,22 @@ model Refund {
   @@index([orderId, status])
   @@index([paymentId])
   @@index([status, createdAt])
+}
+
+model RefundTicket {
+  id         String    @id @default(uuid()) @db.Uuid
+  refundId   String    @db.Uuid
+  ticketId   String    @db.Uuid
+  amount     Int
+  releasedAt DateTime? @db.Timestamptz(3)
+
+  refund Refund @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([refundId, ticketId])
+  @@index([ticketId])
 }
 
 model WebhookEvent {
@@ -593,10 +611,11 @@ model Ticket {
   checkedInAt       DateTime? @db.Timestamptz(3)
   checkedInByUserId String?   @db.Uuid
 
-  event       Event     @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
-  checkedInBy User?     @relation(fields: [checkedInByUserId], references: [id], onDelete: SetNull)
-  checkIns    CheckIn[]
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  orderItem     OrderItem      @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  checkedInBy   User?          @relation(fields: [checkedInByUserId], references: [id], onDelete: SetNull)
+  checkIns      CheckIn[]
+  refundTickets RefundTicket[]
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)

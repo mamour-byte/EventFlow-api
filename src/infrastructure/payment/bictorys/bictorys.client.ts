@@ -44,12 +44,16 @@ export class BictorysClient {
     return data;
   }
 
-  async refundTransaction(transactionId: string): Promise<void> {
-    await this.request(
+  async refundTransaction(
+    transactionId: string,
+    idempotencyKey?: string,
+  ): Promise<{ status: number; data: Record<string, unknown> }> {
+    return this.request(
       'PUT',
       `/transactions/${encodeURIComponent(transactionId)}/refund`,
       undefined,
       [200, 202],
+      idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     );
   }
 
@@ -58,12 +62,14 @@ export class BictorysClient {
     path: string,
     body?: Record<string, unknown>,
     acceptedStatuses: number[] = [200],
+    extraHeaders?: Record<string, string>,
   ): Promise<{ status: number; data: Record<string, unknown> }> {
     const url = `${this.options.baseUrl.replace(/\/$/, '')}${path}`;
     const headers: Record<string, string> = {
       'X-API-Key': this.options.apiKey,
       Accept: 'application/json',
       'X-Amzn-Trace-Id': traceId(),
+      ...extraHeaders,
     };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

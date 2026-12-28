@@ -29,6 +29,7 @@ import {
   safeEqualHash,
   sha256,
 } from '../../shared/utils/crypto.util';
+import { TicketNotValidException } from '../../shared/errors/domain.exception';
 
 const orderPaidPayloadSchema = z.object({
   orderId: z.string().uuid(),
@@ -132,6 +133,13 @@ export class TicketsService implements OnModuleInit, OnModuleDestroy {
                     token: rawToken,
                   };
 
+                  const qrPng = await QRCode.toBuffer(JSON.stringify(qrPayload), {
+                    errorCorrectionLevel: 'M',
+                    margin: 1,
+                    width: 320,
+                    type: 'png',
+                  });
+
                   const pdfBuffer = await this.buildTicketPdf({
                     eventTitle: order.event.title,
                     startsAt: order.event.startsAt,
@@ -142,14 +150,19 @@ export class TicketsService implements OnModuleInit, OnModuleDestroy {
                     attendeeName: order.buyerName,
                     attendeeEmail: order.buyerEmail,
                     publicCode,
-                    qrPayload: JSON.stringify(qrPayload),
+                    qrPng,
                   });
 
-                  // Save file before committing metadata
+                  // Save files before committing metadata
                   await this.storage.save(
                     pdfStorageKey,
                     pdfBuffer,
                     'application/pdf',
+                  );
+                  await this.storage.save(
+                    `tickets/${publicCode}.qr.png`,
+                    qrPng,
+                    'image/png',
                   );
 
                   await tx.ticket.create({
@@ -243,13 +256,50 @@ export class TicketsService implements OnModuleInit, OnModuleDestroy {
     }
     const ticket = await this.prisma.ticket.findUnique({
       where: { publicCode },
-      select: { qrTokenHash: true, pdfStorageKey: true },
+      select: { qrTokenHash: true, pdfStorageKey: true, status: true },
     });
     if (
       !ticket ||
       !safeEqualHash(sha256(token), ticket.qrTokenHash)
     ) {
       throw new UnauthorizedException('Token du billet invalide.');
+    }
+    if (
+      ticket.status !== TicketStatus.ACTIVE &&
+      ticket.status !== TicketStatus.CHECKED_IN
+    ) {
+      throw new TicketNotValidException();
+    }
+    if (!ticket.pdfStorageKey) {
+      throw new NotFoundException('PDF du billet non encore généré.');
+    }
+    return this.storage.read(ticket.pdfStorageKey);
+  }
+
+  /**
+   * Download a ticket PDF via the parent order (caller verified by x-order-access-token).
+   * Refuses a ticket belonging to another order (404) or a non-usable ticket (409 TICKET_NOT_VALID).
+   */
+  async getOrderTicketPdf(orderId: string, publicCode: string): Promise<Buffer> {
+    const ticket = await this.prisma.ticket.findUnique({
+      where: { publicCode },
+      select: {
+        status: true,
+        pdfStorageKey: true,
+        orderItem: { select: { orderId: true } },
+      },
+    });
+    if (!ticket || ticket.orderItem.orderId !== orderId) {
+      throw new NotFoundException({
+        code: 'TICKET_NOT_FOUND',
+        message: 'Billet introuvable sur cette commande.',
+      });
+    }
+    if (
+      ticket.status !== TicketStatus.ACTIVE &&
+      ticket.status !== TicketStatus.CHECKED_IN
+    ) {
+      throw new TicketNotValidException();
     }
     if (!ticket.pdfStorageKey) {
       throw new NotFoundException('PDF du billet non encore généré.');
@@ -297,57 +347,47 @@ export class TicketsService implements OnModuleInit, OnModuleDestroy {
     attendeeName: string;
     attendeeEmail: string;
     publicCode: string;
-    qrPayload: string;
+    qrPng: Buffer;
   }): Promise<Buffer> {
-    return (async () => {
-      const qrDataUrl = await QRCode.toDataURL(input.qrPayload, {
-        errorCorrectionLevel: 'M',
-        margin: 1,
-        width: 320,
-      });
-      const qrBase64 = qrDataUrl.replace(/^data:image\/png;base64,/, '');
-      const qrBuffer = Buffer.from(qrBase64, 'base64');
+    return new Promise<Buffer>((resolve, reject) => {
+      const doc = new PDFDocument({ size: 'A5', margin: 36 });
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
 
-      return new Promise<Buffer>((resolve, reject) => {
-        const doc = new PDFDocument({ size: 'A5', margin: 36 });
-        const chunks: Buffer[] = [];
-        doc.on('data', (chunk: Buffer) => chunks.push(chunk));
-        doc.on('end', () => resolve(Buffer.concat(chunks)));
-        doc.on('error', reject);
+      doc
+        .fontSize(18)
+        .fillColor('#111827')
+        .text('EventFlow — Billet', { align: 'left' });
+      doc.moveDown(0.5);
+      doc.fontSize(15).text(input.eventTitle);
+      doc.moveDown(0.4);
+      doc
+        .fontSize(10)
+        .fillColor('#374151')
+        .text(`Date : ${input.startsAt.toISOString()}`)
+        .text(
+          `Lieu : ${[input.venueName, input.city].filter(Boolean).join(', ') || 'En ligne'}`,
+        )
+        .text(`Commande : ${input.orderReference}`)
+        .text(`Billet : ${input.ticketName}`)
+        .text(`Participant : ${input.attendeeName} (${input.attendeeEmail})`);
 
-        doc
-          .fontSize(18)
-          .fillColor('#111827')
-          .text('EventFlow — Billet', { align: 'left' });
-        doc.moveDown(0.5);
-        doc.fontSize(15).text(input.eventTitle);
-        doc.moveDown(0.4);
-        doc
-          .fontSize(10)
-          .fillColor('#374151')
-          .text(`Date : ${input.startsAt.toISOString()}`)
-          .text(
-            `Lieu : ${[input.venueName, input.city].filter(Boolean).join(', ') || 'En ligne'}`,
-          )
-          .text(`Commande : ${input.orderReference}`)
-          .text(`Billet : ${input.ticketName}`)
-          .text(`Participant : ${input.attendeeName} (${input.attendeeEmail})`);
+      doc.moveDown(1);
+      doc
+        .fontSize(13)
+        .fillColor('#111827')
+        .text(`Code : ${input.publicCode}`);
 
-        doc.moveDown(1);
-        doc
-          .fontSize(13)
-          .fillColor('#111827')
-          .text(`Code : ${input.publicCode}`);
-
-        doc.image(qrBuffer, { fit: [160, 160], align: 'center' });
-        doc
-          .fontSize(8)
-          .fillColor('#6B7280')
-          .text('Présentez ce QR code à l\'entrée de l\'événement.', {
-            align: 'center',
-          });
-        doc.end();
-      });
-    })();
+      doc.image(input.qrPng, { fit: [160, 160], align: 'center' });
+      doc
+        .fontSize(8)
+        .fillColor('#6B7280')
+        .text('Présentez ce QR code à l\'entrée de l\'événement.', {
+          align: 'center',
+        });
+      doc.end();
+    });
   }
 }

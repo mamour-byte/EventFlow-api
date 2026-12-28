@@ -1,4 +1,12 @@
-import { Controller, Get, Param, Query, StreamableFile } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Param,
+  Query,
+  Res,
+  StreamableFile,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { TicketsService } from './tickets.service';
 
 @Controller('tickets')
@@ -13,9 +21,11 @@ export class TicketsController {
   @Get(':publicCode/pdf')
   async pdf(
     @Param('publicCode') publicCode: string,
-    @Query('token') token: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+    @Query('token') token?: string,
   ): Promise<StreamableFile> {
     const pdf = await this.tickets.getTicketPdf(publicCode, token);
+    res.setHeader('Cache-Control', 'private, no-store');
     return new StreamableFile(pdf, {
       type: 'application/pdf',
       disposition: `inline; filename="${publicCode}.pdf"`,

@@ -33,6 +33,7 @@ export interface OrderResponseDto {
   currency: string;
   subtotalAmount: number;
   discountAmount: number;
+  commissionAmount: number;
   feeAmount: number;
   totalAmount: number;
   expiresAt: string;

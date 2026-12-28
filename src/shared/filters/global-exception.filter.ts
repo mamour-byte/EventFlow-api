@@ -9,6 +9,7 @@ import {
 import type { Request, Response } from 'express';
 import { Prisma } from '../../generated/prisma/client.js';
 import { DomainException } from '../errors/domain.exception';
+import { extractSqlOrPrismaCode } from '../utils/sql-error.util';
 
 interface ErrorBody {
   statusCode: number;
@@ -18,20 +19,6 @@ interface ErrorBody {
   timestamp: string;
   path: string;
   requestId?: string;
-}
-
-function extractPrismaCode(exception: unknown): string | undefined {
-  if (!exception || typeof exception !== 'object') return undefined;
-  const direct = (exception as { code?: unknown }).code;
-  if (typeof direct === 'string' && /^(P\d{4}|\d{5})$/.test(direct)) {
-    return direct;
-  }
-  const cause = (exception as { cause?: unknown }).cause;
-  if (cause && typeof cause === 'object') {
-    const nested = (cause as { code?: unknown }).code;
-    if (typeof nested === 'string') return nested;
-  }
-  return undefined;
 }
 
 @Catch()
@@ -130,7 +117,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     exception: unknown,
     request: Request & { requestId?: string },
   ): { status: number; body: ErrorBody } | null {
-    const code = extractPrismaCode(exception);
+    const code = extractSqlOrPrismaCode(exception);
     const isKnownPrismaError =
       exception instanceof Prisma.PrismaClientKnownRequestError ||
       (exception as { name?: string } | null)?.name ===
@@ -141,20 +128,75 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       return null;
     }
 
-    const conflictCodes = ['P2002', 'P2003', 'P2004', '23505', '23503', '40001', '40P01'];
+    const conflictCodes = ['P2002', 'P2003', 'P2004', '23505', '23503'];
+    const concurrencyCodes = ['40001', '40P01', 'P2034'];
     const notFoundCodes = ['P2025'];
     const unavailableCodes = ['P1001', 'P1002', 'P2024', '57P03'];
 
-    if (conflictCodes.includes(code)) {
-      const isConcurrency = code === '40001' || code === '40P01';
+    if (concurrencyCodes.includes(code)) {
       return {
         status: HttpStatus.CONFLICT,
         body: this.buildBody(
           HttpStatus.CONFLICT,
-          isConcurrency ? 'CONCURRENCY_CONFLICT' : 'RESOURCE_CONFLICT',
-          isConcurrency
-            ? 'Conflit de concurrence temporaire, veuillez réessayer.'
-            : 'Conflit avec une ressource existante.',
+          'CONCURRENCY_CONFLICT',
+          'Conflit de concurrence temporaire, veuillez réessayer.',
+          request,
+        ),
+      };
+    }
+
+    if (conflictCodes.includes(code)) {
+      return {
+        status: HttpStatus.CONFLICT,
+        body: this.buildBody(
+          HttpStatus.CONFLICT,
+          'RESOURCE_CONFLICT',
+          'Conflit avec une ressource existante.',
+          request,
+        ),
+      };
+    }
+
+    if (code === '23514') {
+      // check_violation: keep SQL detail in server logs only, never in HTTP body.
+      this.logger.warn(
+        {
+          requestId: request.requestId,
+          path: request.originalUrl?.split('?')[0] || request.url.split('?')[0],
+          sqlCode: code,
+          detail:
+            exception instanceof Error ? exception.message.slice(0, 500) : undefined,
+        },
+        'Violation de contrainte CHECK PostgreSQL (23514)',
+      );
+      return {
+        status: HttpStatus.CONFLICT,
+        body: this.buildBody(
+          HttpStatus.CONFLICT,
+          'BUSINESS_RULE_CONFLICT',
+          'Cette opération viole une règle de cohérence métier.',
+          request,
+        ),
+      };
+    }
+
+    if (code === '23502') {
+      // not_null_violation: never leak the column name to the client.
+      this.logger.warn(
+        {
+          requestId: request.requestId,
+          sqlCode: code,
+          detail:
+            exception instanceof Error ? exception.message.slice(0, 500) : undefined,
+        },
+        'Violation de contrainte NOT NULL PostgreSQL (23502)',
+      );
+      return {
+        status: HttpStatus.BAD_REQUEST,
+        body: this.buildBody(
+          HttpStatus.BAD_REQUEST,
+          'VALIDATION_ERROR',
+          'Certaines informations obligatoires sont manquantes.',
           request,
         ),
       };

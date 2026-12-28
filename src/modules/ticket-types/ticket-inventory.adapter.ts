@@ -9,6 +9,7 @@ import {
   InsufficientStockException,
   TicketTypeUnavailableException,
 } from '../../shared/errors/domain.exception';
+import { syncTicketTypeSaleStatus } from './ticket-status-sync.util';
 
 interface TicketTypeStockRow {
   quantityTotal: number;
@@ -35,13 +36,14 @@ export class PrismaTicketInventoryAdapter implements TicketInventoryPort {
     tx: TransactionContext,
     items: StockQuantityItem[],
   ): Promise<void> {
-    for (const item of normalizeAndSort(items)) {
+    const normalized = normalizeAndSort(items);
+    for (const item of normalized) {
       const affected = await tx.$executeRaw(Prisma.sql`
         UPDATE "TicketType"
         SET "quantityReserved" = "quantityReserved" + ${item.quantity},
             "updatedAt" = CURRENT_TIMESTAMP
         WHERE "id" = ${item.ticketTypeId}::uuid
-          AND "status" = 'ACTIVE'
+          AND "status" IN ('ACTIVE', 'SOLD_OUT')
           AND ("quantitySold" + "quantityReserved" + ${item.quantity}) <= "quantityTotal"
       `);
 
@@ -52,7 +54,7 @@ export class PrismaTicketInventoryAdapter implements TicketInventoryPort {
           WHERE "id" = ${item.ticketTypeId}::uuid
         `);
         const row = rows[0];
-        if (!row || row.status !== 'ACTIVE') {
+        if (!row || row.status === 'INACTIVE') {
           throw new TicketTypeUnavailableException(
             "Ce type de billet n'est plus disponible à la vente.",
             { ticketTypeId: item.ticketTypeId },
@@ -71,13 +73,18 @@ export class PrismaTicketInventoryAdapter implements TicketInventoryPort {
         ]);
       }
     }
+    await syncTicketTypeSaleStatus(
+      tx,
+      normalized.map((i) => i.ticketTypeId),
+    );
   }
 
   async confirmReservation(
     tx: TransactionContext,
     items: StockQuantityItem[],
   ): Promise<void> {
-    for (const item of normalizeAndSort(items)) {
+    const normalized = normalizeAndSort(items);
+    for (const item of normalized) {
       const affected = await tx.$executeRaw(Prisma.sql`
         UPDATE "TicketType"
         SET "quantityReserved" = "quantityReserved" - ${item.quantity},
@@ -96,13 +103,18 @@ export class PrismaTicketInventoryAdapter implements TicketInventoryPort {
         ]);
       }
     }
+    await syncTicketTypeSaleStatus(
+      tx,
+      normalized.map((i) => i.ticketTypeId),
+    );
   }
 
   async releaseReservation(
     tx: TransactionContext,
     items: StockQuantityItem[],
   ): Promise<void> {
-    for (const item of normalizeAndSort(items)) {
+    const normalized = normalizeAndSort(items);
+    for (const item of normalized) {
       await tx.$executeRaw(Prisma.sql`
         UPDATE "TicketType"
         SET "quantityReserved" = GREATEST(0, "quantityReserved" - ${item.quantity}),
@@ -110,25 +122,53 @@ export class PrismaTicketInventoryAdapter implements TicketInventoryPort {
         WHERE "id" = ${item.ticketTypeId}::uuid
       `);
     }
+    await syncTicketTypeSaleStatus(
+      tx,
+      normalized.map((i) => i.ticketTypeId),
+    );
   }
 
   async trySellAvailableStock(
     tx: TransactionContext,
     items: StockQuantityItem[],
   ): Promise<boolean> {
-    for (const item of normalizeAndSort(items)) {
+    const normalized = normalizeAndSort(items);
+    for (const item of normalized) {
       const affected = await tx.$executeRaw(Prisma.sql`
         UPDATE "TicketType"
         SET "quantitySold" = "quantitySold" + ${item.quantity},
             "updatedAt" = CURRENT_TIMESTAMP
         WHERE "id" = ${item.ticketTypeId}::uuid
-          AND "status" = 'ACTIVE'
+          AND "status" IN ('ACTIVE', 'SOLD_OUT')
           AND ("quantitySold" + "quantityReserved" + ${item.quantity}) <= "quantityTotal"
       `);
       if (affected !== 1) {
         return false;
       }
     }
+    await syncTicketTypeSaleStatus(
+      tx,
+      normalized.map((i) => i.ticketTypeId),
+    );
     return true;
+  }
+
+  async restockRefunded(
+    tx: TransactionContext,
+    items: StockQuantityItem[],
+  ): Promise<void> {
+    const normalized = normalizeAndSort(items).filter((i) => i.quantity > 0);
+    for (const item of normalized) {
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "TicketType"
+        SET "quantitySold" = GREATEST(0, "quantitySold" - ${item.quantity}),
+            "updatedAt" = CURRENT_TIMESTAMP
+        WHERE "id" = ${item.ticketTypeId}::uuid
+      `);
+    }
+    await syncTicketTypeSaleStatus(
+      tx,
+      normalized.map((i) => i.ticketTypeId),
+    );
   }
 }

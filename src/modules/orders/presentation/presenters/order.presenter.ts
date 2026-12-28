@@ -26,6 +26,7 @@ export class OrderPresenter {
       currency: order.currency,
       subtotalAmount: order.subtotalAmount,
       discountAmount: order.discountAmount,
+      commissionAmount: order.commissionAmount,
       feeAmount: order.feeAmount,
       totalAmount: order.totalAmount,
       expiresAt: order.expiresAt.toISOString(),

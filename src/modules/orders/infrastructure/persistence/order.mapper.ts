@@ -16,6 +16,7 @@ export class OrderMapper {
       currency: raw.currency,
       subtotalAmount: raw.subtotalAmount,
       discountAmount: raw.discountAmount,
+      commissionAmount: raw.commissionAmount,
       feeAmount: raw.feeAmount,
       totalAmount: raw.totalAmount,
       idempotencyKey: raw.idempotencyKey,

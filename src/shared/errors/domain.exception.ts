@@ -51,3 +51,15 @@ export class EventNotPublishedException extends DomainException {
     super(message, details);
   }
 }
+
+export class TicketNotValidException extends DomainException {
+  readonly code = 'TICKET_NOT_VALID';
+  readonly status = HttpStatus.CONFLICT;
+
+  constructor(
+    message = "Ce billet n'est plus valide (remboursé ou annulé).",
+    details?: Record<string, unknown>,
+  ) {
+    super(message, details);
+  }
+}

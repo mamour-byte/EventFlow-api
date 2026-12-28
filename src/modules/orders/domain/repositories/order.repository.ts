@@ -22,6 +22,7 @@ export interface CreateOrderRecordInput {
   currency: string;
   subtotalAmount: number;
   discountAmount: number;
+  commissionAmount?: number;
   feeAmount: number;
   totalAmount: number;
   idempotencyKey?: string | null;

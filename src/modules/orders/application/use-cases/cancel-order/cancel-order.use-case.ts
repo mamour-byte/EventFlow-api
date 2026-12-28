@@ -10,6 +10,8 @@ import { ORDER_CANCELLED_EVENT } from '../../../../../shared/events/outbox-event
 import { PaymentsService } from '../../../../payments/payments.service';
 import { TICKET_INVENTORY_PORT } from '../../ports/ticket-inventory.port';
 import type { TicketInventoryPort } from '../../ports/ticket-inventory.port';
+import { PROMO_CODE_INVENTORY_PORT } from '../../ports/promo-code-inventory.port';
+import type { PromoCodeInventoryPort } from '../../ports/promo-code-inventory.port';
 import { OrderEntity } from '../../../domain/entities/order.entity';
 import { OrderCannotBeCancelledException } from '../../../domain/exceptions/order-expired.exception';
 import {
@@ -25,6 +27,8 @@ export class CancelOrderUseCase {
     private readonly prisma: PrismaService,
     @Inject(TICKET_INVENTORY_PORT)
     private readonly inventory: TicketInventoryPort,
+    @Inject(PROMO_CODE_INVENTORY_PORT)
+    private readonly promoInventory: PromoCodeInventoryPort,
     private readonly payments: PaymentsService,
     private readonly outbox: OutboxService,
     private readonly accessTokens: OrderAccessTokenService,
@@ -65,6 +69,14 @@ export class CancelOrderUseCase {
         );
       }
 
+      const transitioned = await tx.order.updateMany({
+        where: { id: current.id, status: OrderStatus.PENDING_PAYMENT },
+        data: { status: OrderStatus.CANCELLED, cancelledAt: new Date() },
+      });
+      if (transitioned.count !== 1) {
+        throw new OrderCannotBeCancelledException();
+      }
+
       await this.inventory.releaseReservation(
         tx,
         current.items.map((item) => ({
@@ -78,10 +90,9 @@ export class CancelOrderUseCase {
         PaymentStatus.CANCELLED,
       );
 
-      await tx.order.update({
-        where: { id: current.id },
-        data: { status: OrderStatus.CANCELLED, cancelledAt: new Date() },
-      });
+      if (current.promoCodeId) {
+        await this.promoInventory.releaseRedemption(tx, current.promoCodeId);
+      }
 
       await this.outbox.enqueue(tx, {
         type: ORDER_CANCELLED_EVENT,

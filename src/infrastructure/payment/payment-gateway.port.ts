@@ -63,11 +63,20 @@ export interface RefundResult {
   raw: Record<string, unknown>;
 }
 
+export interface RefundStatusResult {
+  status: 'pending' | 'succeeded' | 'failed';
+  providerRefundId?: string | null;
+  amount?: number | null;
+  raw: Record<string, unknown>;
+}
+
 export interface PaymentGateway {
   readonly driver: 'fake' | 'bictorys';
   createCharge(input: CreateChargeInput): Promise<CreateChargeResult>;
   getTransaction(transactionId: string): Promise<ProviderTransactionDetails>;
   refund(input: RefundInput): Promise<RefundResult>;
+  /** Optional provider-side lookup used by refund reconciliation. */
+  getRefund?(input: RefundInput): Promise<RefundStatusResult>;
 }
 
 export class PaymentProviderException extends DomainException {

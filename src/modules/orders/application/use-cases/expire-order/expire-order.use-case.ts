@@ -11,6 +11,8 @@ import { withAdvisoryXactLock } from '../../../../../shared/utils/advisory-lock.
 import { PaymentsService } from '../../../../payments/payments.service';
 import { TICKET_INVENTORY_PORT } from '../../ports/ticket-inventory.port';
 import type { TicketInventoryPort } from '../../ports/ticket-inventory.port';
+import { PROMO_CODE_INVENTORY_PORT } from '../../ports/promo-code-inventory.port';
+import type { PromoCodeInventoryPort } from '../../ports/promo-code-inventory.port';
 
 const ADVISORY_LOCK_KEY = 'eventflow:orders-expiration-sweeper';
 
@@ -20,6 +22,8 @@ export class ExpireOrderUseCase {
     private readonly prisma: PrismaService,
     @Inject(TICKET_INVENTORY_PORT)
     private readonly inventory: TicketInventoryPort,
+    @Inject(PROMO_CODE_INVENTORY_PORT)
+    private readonly promoInventory: PromoCodeInventoryPort,
     private readonly payments: PaymentsService,
     private readonly outbox: OutboxService,
   ) {}
@@ -65,6 +69,14 @@ export class ExpireOrderUseCase {
             continue;
           }
 
+          const transitioned = await tx.order.updateMany({
+            where: { id: order.id, status: OrderStatus.PENDING_PAYMENT },
+            data: { status: OrderStatus.EXPIRED },
+          });
+          if (transitioned.count !== 1) {
+            continue;
+          }
+
           await this.inventory.releaseReservation(
             tx,
             order.items.map((item) => ({
@@ -77,10 +89,9 @@ export class ExpireOrderUseCase {
             order.id,
             PaymentStatus.EXPIRED,
           );
-          await tx.order.update({
-            where: { id: order.id },
-            data: { status: OrderStatus.EXPIRED },
-          });
+          if (order.promoCodeId) {
+            await this.promoInventory.releaseRedemption(tx, order.promoCodeId);
+          }
           await this.outbox.enqueue(tx, {
             type: ORDER_EXPIRED_EVENT,
             aggregateType: 'Order',
