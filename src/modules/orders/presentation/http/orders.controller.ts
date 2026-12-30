@@ -10,8 +10,11 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
+import { Authenticate, CurrentUser } from '@nestjs/authentication';
+import { Can } from '@nestjs/authorization';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
+import type { AuthUserPayload } from '../../../auth/auth.types';
 import { OrderStatus } from '../../../../generated/prisma/client.js';
 import { PaymentsService } from '../../../payments/payments.service';
 import { TicketsService } from '../../../tickets/tickets.service';
@@ -44,11 +47,14 @@ export class OrdersController {
   ) {}
 
   @Post()
+  @Authenticate({ optional: true })
+  @Can.Anyone()
   @HttpCode(201)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async create(
     @Body({ schema: createOrderSchema }) body: CreateOrderDto,
     @Headers('idempotency-key') idempotencyHeader?: string | string[],
+    @CurrentUser() user?: AuthUserPayload | null,
   ): Promise<OrderResponseDto> {
     const rawKey = Array.isArray(idempotencyHeader)
       ? idempotencyHeader[0]
@@ -58,6 +64,7 @@ export class OrdersController {
 
     const result = await this.createOrder.execute({
       ...body,
+      userId: user?.id ?? null,
       idempotencyKey,
     });
     const view = await this.getOrder.getViewById(result.order.id);
@@ -65,26 +72,33 @@ export class OrdersController {
   }
 
   @Get(':reference')
+  @Authenticate({ optional: true })
+  @Can.Anyone()
   async findOne(
     @Param('reference') reference: string,
     @Headers('x-order-access-token') token?: string | string[],
+    @CurrentUser() user?: AuthUserPayload | null,
   ): Promise<OrderResponseDto> {
     const accessToken = Array.isArray(token) ? token[0] : token;
-    const view = await this.getOrder.execute(reference, accessToken);
+    const view = await this.getOrder.execute(reference, accessToken, user);
     return OrderPresenter.toHttp(view);
   }
 
   @Post(':reference/payments')
+  @Authenticate({ optional: true })
+  @Can.Anyone()
   @HttpCode(200)
   async initiatePayment(
     @Param('reference') reference: string,
     @Body({ schema: paymentInitiationSchema }) body: PaymentInitiationDto,
     @Headers('x-order-access-token') token?: string | string[],
+    @CurrentUser() user?: AuthUserPayload | null,
   ): Promise<OrderResponseDto> {
     const accessToken = Array.isArray(token) ? token[0] : token;
     const order = await this.getOrder.assertOwnershipAndGetEntity(
       reference,
       accessToken,
+      user,
     );
     if (order.totalAmount === 0) {
       await this.payments.completeZeroAmountOrder({
@@ -112,16 +126,20 @@ export class OrdersController {
   }
 
   @Get(':reference/tickets/:publicCode/pdf')
+  @Authenticate({ optional: true })
+  @Can.Anyone()
   async ticketPdf(
     @Param('reference') reference: string,
     @Param('publicCode') publicCode: string,
     @Res({ passthrough: true }) res: Response,
     @Headers('x-order-access-token') token?: string | string[],
+    @CurrentUser() user?: AuthUserPayload | null,
   ): Promise<StreamableFile> {
     const accessToken = Array.isArray(token) ? token[0] : token;
     const order = await this.getOrder.assertOwnershipAndGetEntity(
       reference,
       accessToken,
+      user,
     );
     const pdf = await this.tickets.getOrderTicketPdf(order.id, publicCode);
     res.setHeader('Cache-Control', 'private, no-store');
@@ -132,13 +150,16 @@ export class OrdersController {
   }
 
   @Post(':reference/cancel')
+  @Authenticate({ optional: true })
+  @Can.Anyone()
   @HttpCode(200)
   async cancel(
     @Param('reference') reference: string,
     @Headers('x-order-access-token') token?: string | string[],
+    @CurrentUser() user?: AuthUserPayload | null,
   ): Promise<OrderResponseDto> {
     const accessToken = Array.isArray(token) ? token[0] : token;
-    const cancelled = await this.cancelOrder.execute(reference, accessToken);
+    const cancelled = await this.cancelOrder.execute(reference, accessToken, user);
     const view = await this.getOrder.getViewById(cancelled.id);
     return OrderPresenter.toHttp(view);
   }

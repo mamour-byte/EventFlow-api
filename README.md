@@ -2,7 +2,7 @@
 
 API de billetterie au Sénégal (NestJS 12, PostgreSQL 17, Prisma 7.10.1, Redis 7) avec paiement Mobile Money (Wave / Orange Money / Free Money via Bictorys), réservation atomique de stock et de quotas promo, webhooks idempotents vérifiés serveur-à-serveur, remboursements partiels/totaux cohérents (moteur métier), émission de billets PDF + QR et envoi de notifications email asynchrones via **Transactional Outbox**.
 
-## Fonctionnalités livrées (Phase 0 — cœur transactionnel)
+## Fonctionnalités livrées (Phase 0 — M1, cœur transactionnel)
 
 - **Gardes de vente à la création de commande** (toutes en `409` métier) : événement `PUBLISHED` d'un organisateur `ACTIVE` et `PUBLIC` (`EVENT_NOT_PUBLIC` si privé), événement non terminé (`EVENT_ALREADY_ENDED`), tarif `ACTIVE` ou `SOLD_OUT` (`TICKET_TYPE_UNAVAILABLE` si `INACTIVE`), fenêtres de vente `salesStartAt`/`salesEndAt` (`TICKET_SALES_NOT_STARTED` / `TICKET_SALES_ENDED`), bornes `minPerOrder`/`maxPerOrder` agrégées par tarif.
 - **Stock et `SOLD_OUT`** : réservation SQL conditionnelle atomique triée par `ticketTypeId` (aucune survente, `INSUFFICIENT_STOCK` en cas d'épuisement même sur un tarif déjà marqué `SOLD_OUT`), synchronisation automatique `TicketType.status` `ACTIVE ↔ SOLD_OUT` sans jamais modifier un tarif `INACTIVE`.
@@ -16,7 +16,16 @@ API de billetterie au Sénégal (NestJS 12, PostgreSQL 17, Prisma 7.10.1, Redis 
   - `GET /api/v1/tickets/:publicCode/pdf?token=<qrToken>` (route historique conservée, `token` jamais loggué car la query string est exclue des logs et du `path` d'erreur).
   - Les deux renvoient `Cache-Control: private, no-store`. À l'émission, le QR PNG est aussi sauvegardé (`storage/tickets/<publicCode>.qr.png`).
 
-## Prérequis
+## Fonctionnalités livrées (Phase 1 — M2, authentification)
+
+- **Comptes email / mot de passe** avec mots de passe scrypt (`PasswordHasher` first-party, `logN: 17` en prod) et anti-énumération sur `register` / `forgot-password` (`202` générique constant, vérification dummy hash).
+- **Sessions opaques révocables** (`AuthSession`, `randomBytes(32)` en base uniquement sous `sha256`, vérification en base à chaque requête via `OpaqueSessionProvider` + `@nestjs/authentication` / `@nestjs/authorization`) : aucune JWT de session, révocation immédiate (suspension, `logout`, `reset-password`, `change-password` sur les autres sessions), rotation sérialisée du refresh (concurrence sûre), cookie HttpOnly `eventflow_session` ou `Authorization: Bearer <token>`.
+- **CSRF sur mutations par cookie** (`Origin` dans `CORS_ORIGINS` ou `Sec-Fetch-Site: same-origin|none`, sinon `403 CSRF_FORBIDDEN`) ; Bearer exempt.
+- **Emails de secrets en direct** post-commit via `MailerPort` (hors Outbox, aucun secret en clair dans `OutboxEvent.payload`, `AuditLog` ou les logs) : `<APP_PUBLIC_URL>/verify-email?token=...` et `/reset-password?token=...`, écrits en `.html` + `.eml` en développement.
+- **Endpoints** (sous `/api/v1`) : `POST /auth/register`, `POST /auth/verify-email`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`, `PATCH /auth/me`, `POST /auth/change-password`, `POST /auth/forgot-password`, `POST /auth/reset-password`, `GET /me/orders` (paginé).
+- **Double accès commandes** : rattachement `Order.userId` depuis la session (jamais du body) + accès par `x-order-access-token` **ou** par session (`userId` ou email vérifié correspondant au `buyerEmail`) sur `GET /orders/:reference`, `POST /orders/:reference/payments`, `POST /orders/:reference/cancel` et `GET /orders/:reference/tickets/:publicCode/pdf`. Le parcours invité reste 100 % intact.
+- **Google OAuth (sous-lot 1b livré)** : `GET /auth/google` (state + nonce + PKCE, cookie court HttpOnly), `GET /auth/google/callback` (échange code serveur-à-serveur, liaison `AuthAccount` par `sub` Google, liaison email uniquement si `email_verified=true`), `POST /auth/google/exchange` (code d’échange à usage unique, 60 s, renvoie la session opaque + pose le cookie). Même session opaque/révocable que le login email/mot de passe.
+- **Variables d'environnement ajoutées** : `AUTH_SESSION_TTL_DAYS` (défaut `7`), `AUTH_SESSION_TTL_HOURS` (optionnel, prioritaire), `AUTH_TOKEN_SECRET` (optionnel, ≥ 32 caractères, HMAC sur `AuthToken.tokenHash`), `APP_PUBLIC_URL` (optionnel, défaut `APP_URL`), `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_OAUTH_REDIRECT_URI` (optionnels, à définir ensemble). Voir `.env.example`.
 
 ## Prérequis
 
@@ -105,5 +114,5 @@ Les tests d'intégration et e2e créent/migrent et réinitialisent automatiqueme
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) : graphe Mermaid des modules, frontières, machine à états, gardes de vente/promo/stock, remboursements, PDF, sécurité Bictorys, Outbox et mapping des erreurs SQL Prisma 7.
-- [docs/plan-implementation.md](docs/plan-implementation.md) : feuille de route des phases (Phase 0 / jalon M1 livré ; Phases 1 à 6 à venir, dont exposition HTTP des remboursements en Phase 2).
+- [docs/plan-implementation.md](docs/plan-implementation.md) : feuille de route des phases (Phase 0 / M1 livré, Phase 1 / M2 livré, 1b Google OAuth livré ; Phases 2 à 6 à venir, dont exposition HTTP des remboursements en Phase 2).
 - [AGENTS.md](AGENTS.md) : conventions NestJS du projet.

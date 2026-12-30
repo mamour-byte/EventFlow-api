@@ -15,6 +15,7 @@ export interface CreateOrderRecordInput {
   id: string;
   reference: string;
   eventId: string;
+  userId?: string | null;
   promoCodeId?: string | null;
   buyerName: string;
   buyerEmail: string;

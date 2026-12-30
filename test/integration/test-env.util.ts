@@ -43,6 +43,7 @@ export function applyTestEnv(): string {
   process.env.PAYMENT_DRIVER = 'fake';
   process.env.BICTORY_WEBHOOK_SECRET = TEST_WEBHOOK_SECRET;
   delete process.env.ORDER_ACCESS_TOKEN_SECRET;
+  delete process.env.AUTH_TOKEN_SECRET;
   process.env.SWAGGER_ENABLED = 'false';
 
   const tempDir = mkdtempSync(path.join(os.tmpdir(), 'eventflow-test-'));

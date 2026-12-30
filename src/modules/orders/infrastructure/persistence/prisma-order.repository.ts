@@ -61,6 +61,7 @@ export class PrismaOrderRepository implements OrderRepository {
         id: input.id,
         reference: input.reference,
         eventId: input.eventId,
+        userId: input.userId ?? null,
         promoCodeId: input.promoCodeId ?? null,
         buyerName: input.buyerName,
         buyerEmail: input.buyerEmail,

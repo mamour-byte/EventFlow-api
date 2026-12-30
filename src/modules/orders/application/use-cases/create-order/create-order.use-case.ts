@@ -211,6 +211,7 @@ export class CreateOrderUseCase {
           id: orderId,
           reference: OrderReference.generate().value,
           eventId: input.eventId,
+          userId: input.userId ?? null,
           promoCodeId: price.promoCodeId,
           buyerName,
           buyerEmail,

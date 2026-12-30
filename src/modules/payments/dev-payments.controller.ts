@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SkipThrottle } from '@nestjs/throttler';
+import { Public } from '@nestjs/authentication';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { z } from 'zod';
 import { getPaymentOptions } from '../../config/payment.config';
@@ -53,6 +54,7 @@ export class DevPaymentsController {
    * (Zod config schema already forbids PAYMENT_DRIVER=fake in production).
    */
   @Post(':paymentId/simulate')
+  @Public()
   @HttpCode(200)
   @SkipThrottle()
   async simulate(

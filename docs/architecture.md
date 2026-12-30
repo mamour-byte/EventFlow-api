@@ -11,6 +11,7 @@ Corrections par rapport à la version initiale du diagramme :
 - **`ANALYTICS` isolé en lecture seule** : projections SQL / read models, aucun module métier n'importe `Analytics`.
 - **Infrastructure explicite** : ports (`PaymentGateway`, `StoragePort`, `MailerPort`, `TicketInventoryPort`, `PromoCodeInventoryPort`) et adaptateurs (Bictorys réel, Fake local, disque local, Redis rate-limit, Prisma pour l'inventaire stock/promo).
 - **Remboursements pilotés par le domaine `payments`** (Phase 0 livrée) : `PaymentsService` publie `refund.succeeded` dans l'Outbox dans la même TX que la transition `Refund` → `SUCCEEDED` ; `NotificationsService` est abonné à **quatre** événements Outbox (`tickets.issued`, `order.cancelled`, `order.expired`, `refund.succeeded`).
+- **Authentification first-party + sessions opaques** (Phase 1 / M2 livrée) : `AuthenticationModule.forRoot({})` et `AuthorizationModule.forRoot()` sont globaux et enregistrés après `ThrottlerModule` pour garantir l'ordre `ThrottlerGuard → AuthenticationGuard → AuthorizationGuard`. `OpaqueSessionProvider` (`order: 0`, via `AuthenticationRegistry`) vérifie chaque requête en base (`AuthSession.tokenHash`, `revokedAt IS NULL`, `expiresAt > now`, `User.status = ACTIVE`) : **aucune JWT de session**, aucun `InMemorySessionStore`. Voir §7.
 
 ```mermaid
 flowchart LR
@@ -26,7 +27,7 @@ flowchart LR
   end
 
   subgraph Modules["Modules métier (un module = un bounded context)"]
-    AUTH["auth / users\n(Identity, Sessions, JWT)"]
+    AUTH["auth / users\n(Identity, sessions opaques\nAuthSession / AuthToken)"]
     ORG["organizers\n(Organizer, OrganizerMember,\nInvitations, AuditLog)"]
     EVENTS["events\n(Event, Cycle de vie publication)"]
     CATEGORIES["categories\n(Category)"]
@@ -54,8 +55,10 @@ flowchart LR
   BO --> HTTP
   HTTP --> THROTTLE
   THROTTLE --> REDIS
+  THROTTLE -- "guards globaux :\nAuthenticationGuard -> AuthorizationGuard" --> AUTH
 
   AUTH --> PG
+  AUTH -. "emails de secrets\n(direct post-commit, hors Outbox)" .-> MAIL
   ORG --> PG
   EVENTS --> CATEGORIES
   EVENTS --> ORG
@@ -116,6 +119,8 @@ src/
 │   ├── queue/                  # Transactional Outbox : service, worker, advisory locks
 │   └── storage/                # StorageService local (protection path traversal)
 ├── modules/
+│   ├── auth/                   # Service simple : contrôleur Zod -> AuthService / AuthSessionService -> PrismaService
+│   │                           # + OpaqueSessionProvider, PlatformPolicy, token-hasher, DTO mappés explicitement
 │   ├── orders/                 # Domaine riche (CA / clean architecture pragmatique)
 │   ├── payments/               # Domaine riche (orchestration paiement, webhook, refund)
 │   ├── tickets/                # Service d'émission + handler Outbox
@@ -281,3 +286,14 @@ Vérifié dans la documentation officielle Bictorys (`docs.bictorys.com`) :
     - Tout autre SQLSTATE non mappé (ex. `42P01` table inexistante, `22P02` type invalide) → **500 `INTERNAL_SERVER_ERROR`** générique (jamais déguisé en 409 métier), log serveur `error` avec stack et `path` assaini.
 - **Santé** : `/health` (liveness sans dépendance externe), `/ready` (readiness : `SELECT 1` PostgreSQL + `PING` Redis avec timeout), tous deux `@SkipThrottle()`.
 - **Rate limiting** : `@nestjs/throttler` branché sur `RedisThrottlerStorage` (script Lua atomique `INCR`/`PEXPIRE`/`PTTL` dans Redis partagé). Fail-open documenté avec log d'erreur si Redis est indisponible (l'indisponibilité de Redis est visible via `/ready`), seuils plus stricts sur `POST /orders`.
+- **Guards globaux (Phase 1)** : ordre d'enregistrement `ThrottlerGuard → AuthenticationGuard → AuthorizationGuard` (`AppModule.imports`). Les routes publiques héritent de `@Public()` (`/auth/*` publics, `/health`, `/ready`, `/tickets/*`, `/webhooks/bictorys`, `/dev/payments/*`, racine). Les routes commandes utilisent `@Authenticate({ optional: true }) + @Can.Anyone()` pour résoudre la session **si présente** sans bloquer l'invité, et `GlobalExceptionFilter` mappe `record.errorCode` (`UNAUTHORIZED`, `MFA_REQUIRED`, `EMAIL_NOT_VERIFIED`) sans exposer `errorCode` dans la réponse.
+
+## 7. Phase 1 — Authentification, sessions et double accès commandes (M2 livrée)
+
+- **`auth` = service simple** (`src/modules/auth/`) : `auth.controller.ts` (Zod `@Body({ schema })` / `@Query({ schema })`, aucun pipe local) → `auth.service.ts` / `session.service.ts` → `PrismaService`. Aucune classe DTO/mapper/entité vide, aucun CA lourd, aucun `passwordHash` ni `tokenHash` renvoyé (DTO mappés explicitement dans `auth.types.ts`). Aucun `@Global()` sur `AuthModule`, aucun cycle de modules (il importe seulement `DatabaseModule` + `NotificationsModule` pour `MAILER_PORT`).
+- **Sessions opaques révocables** : `randomBytes(32).toString('base64url')`, uniquement `sha256(token)` persisté dans `AuthSession.tokenHash` ; `AuthenticationGuard` + `OpaqueSessionProvider` revalident la session **en base à chaque requête** (`revokedAt IS NULL`, `expiresAt > now`, `User.status = ACTIVE`) : révocation immédiate, aucune fenêtre JWT. Bearer `Authorization: Bearer <token>` ou cookie `eventflow_session` HttpOnly / SameSite=Lax / `Secure` en prod / TTL `AUTH_SESSION_TTL_DAYS` (7 par défaut, `AUTH_SESSION_TTL_HOURS` optionnel prioritaire). Rotation de refresh sérialisée par `updateMany` gardé en premier dans la transaction (`count === 1`), donc 10 refresh parallèles → exactement 1 succès et 9 `401`.
+- **CSRF (mutations par cookie uniquement)** : `Origin` normalisé présent dans `CORS_ORIGINS`, ou à défaut `Sec-Fetch-Site ∈ {same-origin, none}` ; sinon `403 CSRF_FORBIDDEN`. Vérifié dans `OpaqueSessionProvider` **et** explicitement dans `/auth/refresh` et `/auth/logout` (routes `@Public()` qui court-circuitent le provider). Bearer exempt.
+- **Anti-énumération et hachage** : `verify(password, user?.passwordHash)` toujours exécuté avant tout rejet (dummy hash pour les comptes inconnus) ; `register` / `forgot-password` renvoient `202` avec le même corps générique. `User.passwordHash` = scrypt via `PasswordHasher` global (`logN: 17` en prod, `logN: 10` en tests) ; `AuthToken.tokenHash` = HMAC-SHA256 si `AUTH_TOKEN_SECRET` (≥ 32 caractères) est configuré, sinon SHA-256.
+- **Emails de secrets hors Outbox (§4.6 choix 1)** : `MailerPort` appelé directement **post-commit**, dans un `try/catch` loggué sans token ni lien. Aucun secret en clair dans `OutboxEvent.payload`, `AuditLog` ni les logs HTTP (les 5 types Outbox restent inchangés). Liens `${APP_PUBLIC_URL}/verify-email?token=...` et `/reset-password?token=...` (`APP_PUBLIC_URL` optionnel, défaut `APP_URL`) ; `DevMailerService` écrit `.html` + `.eml`.
+- **Rattachement et double accès des commandes (§4.4)** : `CreateOrderInput.userId?` → `Order.userId` renseigné uniquement depuis la session (jamais du body) ; `canAccessOrder` (`src/modules/orders/application/order-access.util.ts`) autorise soit le `x-order-access-token` invité (comportement M1 intact), soit `Order.userId === user.id`, soit un compte à **email vérifié** dont l'email correspond au `buyerEmail` (commandes passées en invité avant la création du compte). `GET /me/orders` paginé expose un presenter strict sans `accessTokenHash`.
+- **Google OAuth (sous-lot 1b livré)** : `GET /auth/google` pose un cookie court HMAC (state/nonce/PKCE) et redirige vers Google ; le callback vérifie l’état, échange le code serveur-à-serveur, lie/crée `User` + `AuthAccount` (liaison email uniquement si `email_verified=true`), crée une `AuthSession` opaque puis émet un code d’échange one-time (Redis, 60 s) consommé par `POST /auth/google/exchange` (pose le cookie + renvoie le bearer). Variables : `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_OAUTH_REDIRECT_URI` (toutes définies ensemble).

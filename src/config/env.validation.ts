@@ -13,6 +13,11 @@ export const envSchema = z
       .min(1)
       .default('http://localhost:3000')
       .refine(isUrl, 'APP_URL doit être une URL valide'),
+    APP_PUBLIC_URL: z
+      .string()
+      .min(1)
+      .refine(isUrl, 'APP_PUBLIC_URL doit être une URL valide')
+      .optional(),
     CORS_ORIGINS: z
       .string()
       .default('http://localhost:3000')
@@ -38,7 +43,24 @@ export const envSchema = z
       .transform((value) => value === 'true'),
     THROTTLE_LIMIT: z.coerce.number().int().positive().default(100),
     THROTTLE_TTL: z.coerce.number().int().positive().default(60_000),
-    AUTH_SESSION_TTL_HOURS: z.coerce.number().int().positive().default(720),
+    AUTH_SESSION_TTL_DAYS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(365)
+      .default(7),
+    // Optional override in hours; when set it takes precedence over AUTH_SESSION_TTL_DAYS.
+    AUTH_SESSION_TTL_HOURS: z.coerce.number().int().positive().optional(),
+    // Optional HMAC-SHA256 pepper for AuthToken hashes (>= 32 chars).
+    AUTH_TOKEN_SECRET: z.string().min(32).optional(),
+    GOOGLE_CLIENT_ID: z.string().trim().min(1).optional(),
+    GOOGLE_CLIENT_SECRET: z.string().trim().min(1).optional(),
+    GOOGLE_OAUTH_REDIRECT_URI: z
+      .string()
+      .trim()
+      .min(1)
+      .refine(isUrl, 'GOOGLE_OAUTH_REDIRECT_URI doit être une URL valide')
+      .optional(),
     ORDER_EXPIRATION_MINUTES: z.coerce
       .number()
       .int()
@@ -74,6 +96,25 @@ export const envSchema = z
       });
     }
 
+    const googleFields = [
+      ['GOOGLE_CLIENT_ID', env.GOOGLE_CLIENT_ID],
+      ['GOOGLE_CLIENT_SECRET', env.GOOGLE_CLIENT_SECRET],
+      ['GOOGLE_OAUTH_REDIRECT_URI', env.GOOGLE_OAUTH_REDIRECT_URI],
+    ] as const;
+    const googleSet = googleFields.filter(([, value]) => value !== undefined);
+    if (googleSet.length > 0 && googleSet.length < googleFields.length) {
+      for (const [key, value] of googleFields) {
+        if (value === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message:
+              'GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET et GOOGLE_OAUTH_REDIRECT_URI doivent être définis ensemble',
+          });
+        }
+      }
+    }
+
     if (env.NODE_ENV === 'production') {
       if (env.PAYMENT_DRIVER === 'fake') {
         ctx.addIssue({
@@ -97,6 +138,26 @@ export const envSchema = z
           code: 'custom',
           path: ['APP_URL'],
           message: 'APP_URL doit être en https:// en production',
+        });
+      }
+      if (
+        env.APP_PUBLIC_URL !== undefined &&
+        !env.APP_PUBLIC_URL.startsWith('https://')
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APP_PUBLIC_URL'],
+          message: 'APP_PUBLIC_URL doit être en https:// en production',
+        });
+      }
+      if (
+        env.GOOGLE_OAUTH_REDIRECT_URI !== undefined &&
+        !env.GOOGLE_OAUTH_REDIRECT_URI.startsWith('https://')
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['GOOGLE_OAUTH_REDIRECT_URI'],
+          message: 'GOOGLE_OAUTH_REDIRECT_URI doit être en https:// en production',
         });
       }
     }

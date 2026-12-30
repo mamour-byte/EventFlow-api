@@ -5,6 +5,7 @@ import {
   HttpCode,
   Post,
 } from '@nestjs/common';
+import { Public } from '@nestjs/authentication';
 import { ApiExcludeEndpoint } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import { PaymentsService } from './payments.service';
@@ -15,6 +16,7 @@ export class WebhooksController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
   @Post('bictorys')
+  @Public()
   @HttpCode(200)
   @SkipThrottle()
   @ApiExcludeEndpoint()

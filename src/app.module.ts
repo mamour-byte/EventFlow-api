@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { AuthenticationModule } from '@nestjs/authentication';
+import { AuthorizationModule } from '@nestjs/authorization';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import type Redis from 'ioredis';
@@ -16,6 +18,7 @@ import { RedisThrottlerStorage } from './infrastructure/redis/redis-throttler-st
 import { REDIS_CLIENT } from './infrastructure/redis/redis.constants';
 import { RedisModule } from './infrastructure/redis/redis.module';
 import { StorageModule } from './infrastructure/storage/storage.module';
+import { AuthModule } from './modules/auth/auth.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
@@ -52,6 +55,10 @@ import { HttpLoggingInterceptor } from './shared/interceptors/http-logging.inter
         };
       },
     }),
+    // Order matters: global guards are registered in module traversal order,
+    // so ThrottlerGuard runs before AuthenticationGuard and AuthorizationGuard.
+    AuthenticationModule.forRoot({}),
+    AuthorizationModule.forRoot(),
     DatabaseModule,
     RedisModule,
     OutboxModule,
@@ -63,6 +70,7 @@ import { HttpLoggingInterceptor } from './shared/interceptors/http-logging.inter
     OrdersModule,
     TicketsModule,
     NotificationsModule,
+    AuthModule,
   ],
   controllers: [AppController],
   providers: [

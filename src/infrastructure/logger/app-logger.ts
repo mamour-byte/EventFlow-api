@@ -3,6 +3,8 @@ import type { LogLevel } from '@nestjs/common';
 
 const REDACTED_PATHS = [
   'password',
+  'currentPassword',
+  'newPassword',
   'passwordHash',
   'token',
   'accessToken',

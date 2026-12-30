@@ -59,7 +59,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           code:
             typeof record.code === 'string'
               ? record.code
-              : this.defaultCodeForStatus(status),
+              : typeof record.errorCode === 'string'
+                ? this.codeForAuthErrorCode(record.errorCode, status)
+                : this.defaultCodeForStatus(status),
           message,
           timestamp: new Date().toISOString(),
           path: request.originalUrl?.split('?')[0] || request.url.split('?')[0],
@@ -247,6 +249,19 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     };
   }
 
+  private codeForAuthErrorCode(errorCode: string, status: number): string {
+    switch (errorCode) {
+      case 'missing_credentials':
+        return 'UNAUTHORIZED';
+      case 'mfa_required':
+        return 'MFA_REQUIRED';
+      case 'email_unverified':
+        return 'EMAIL_NOT_VERIFIED';
+      default:
+        return this.defaultCodeForStatus(status);
+    }
+  }
+
   private defaultCodeForStatus(status: number): string {
     switch (status) {
       case 400:
@@ -273,7 +288,7 @@ function bodyFieldsWithoutInternalKeys(
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(record)) {
     if (
-      !['statusCode', 'code', 'message', 'timestamp', 'path', 'stack'].includes(k)
+      !['statusCode', 'code', 'message', 'timestamp', 'path', 'stack', 'errorCode'].includes(k)
     ) {
       out[k] = v;
     }

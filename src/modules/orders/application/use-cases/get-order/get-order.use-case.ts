@@ -7,6 +7,8 @@ import {
   OrderAccessDeniedException,
   OrderNotFoundException,
 } from '../../../domain/exceptions/order-not-found.exception';
+import { canAccessOrder } from '../../order-access.util';
+import type { OrderAccessUser } from '../../order-access.util';
 import { OrderAccessTokenService } from '../../../infrastructure/services/order-access-token.service';
 import type { OrderPresentationData } from '../../../presentation/presenters/order.presenter';
 
@@ -21,15 +23,28 @@ export class GetOrderUseCase {
   async execute(
     reference: string,
     accessToken: string | undefined,
+    user?: OrderAccessUser | null,
   ): Promise<OrderPresentationData> {
     const raw = await this.prisma.order.findUnique({
       where: { reference },
-      select: { id: true, accessTokenHash: true },
+      select: {
+        id: true,
+        userId: true,
+        buyerEmail: true,
+        accessTokenHash: true,
+      },
     });
     if (!raw) {
       throw new OrderNotFoundException(reference);
     }
-    if (!this.accessTokens.verify(accessToken, raw.accessTokenHash)) {
+    if (
+      !canAccessOrder(
+        raw,
+        accessToken,
+        user,
+        (token, hash) => this.accessTokens.verify(token, hash),
+      )
+    ) {
       throw new OrderAccessDeniedException();
     }
     return this.getViewById(raw.id);
@@ -38,15 +53,28 @@ export class GetOrderUseCase {
   async assertOwnershipAndGetEntity(
     reference: string,
     accessToken: string | undefined,
+    user?: OrderAccessUser | null,
   ): Promise<OrderEntity> {
     const raw = await this.prisma.order.findUnique({
       where: { reference },
-      select: { id: true, accessTokenHash: true },
+      select: {
+        id: true,
+        userId: true,
+        buyerEmail: true,
+        accessTokenHash: true,
+      },
     });
     if (!raw) {
       throw new OrderNotFoundException(reference);
     }
-    if (!this.accessTokens.verify(accessToken, raw.accessTokenHash)) {
+    if (
+      !canAccessOrder(
+        raw,
+        accessToken,
+        user,
+        (token, hash) => this.accessTokens.verify(token, hash),
+      )
+    ) {
       throw new OrderAccessDeniedException();
     }
     const entity = await this.orders.findById(raw.id);

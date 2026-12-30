@@ -7,6 +7,8 @@ export interface CreateOrderItemInput {
 }
 
 export interface CreateOrderInput {
+  /** Set from the authenticated session only, never from request body. */
+  userId?: string | null;
   eventId: string;
   items: CreateOrderItemInput[];
   buyerName: string;

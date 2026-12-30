@@ -1,5 +1,6 @@
 import type { Server } from 'node:http';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { PasswordHasher } from '@nestjs/authentication';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
@@ -31,7 +32,11 @@ export interface TestAppContext {
 export async function bootstrapTestApp(): Promise<TestAppContext> {
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
-  }).compile();
+  })
+    // Cheap scrypt cost for tests; production keeps PasswordHasher's logN: 17.
+    .overrideProvider(PasswordHasher)
+    .useValue(new PasswordHasher({ logN: 10 }))
+    .compile();
 
   const app = moduleFixture.createNestApplication<NestExpressApplication>({
     rawBody: true,

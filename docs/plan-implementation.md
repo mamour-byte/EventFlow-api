@@ -243,9 +243,16 @@ Plus : mise à jour de `README.md` et `docs/architecture.md`, `.env.example` syn
 
 ---
 
-## 4. Phase 1 — Authentification et autorisations (`auth`)
+## 4. Phase 1 — Authentification et autorisations (`auth`) — **LIVRÉE (jalon M2)**
 
 **Objectif** : authentifier les utilisateurs et agents avec des sessions révocables stockées en PostgreSQL (`AuthSession`), tout en préservant à 100 % le parcours invité existant (`x-order-access-token`).
+
+**Écart délibéré par rapport au texte initial (décisions tracées)** :
+- **Intégration first-party** : `@nestjs/authentication@1.1.0` + `@nestjs/authorization@1.0.0` sont enregistrés globalement (`AuthenticationModule.forRoot({})` puis `AuthorizationModule.forRoot()`, après `ThrottlerModule` pour garantir l'ordre `ThrottlerGuard → AuthenticationGuard → AuthorizationGuard`). Le provider `OpaqueSessionProvider extends AuthenticationProvider` est enregistré à `order: 0` via `AuthenticationRegistry` et s'appuie sur `AuthSession` (`tokenHash`, `revokedAt`, `expiresAt`) + `User.status = ACTIVE` : **aucune JWT de session**, aucune table de session générique, aucun `InMemorySessionStore` (`sessionCookie = false`). `PasswordHasher` (scrypt `logN: 17`) est injecté depuis le token global (overridé à `logN: 10` en tests).
+- **`@Authenticate({ optional: true })` + `@Can.Anyone()`** (et non `@Public()`) sur les 5 routes commandes : `@Public()` court-circuite les providers et laisse `@CurrentUser()` à `null`, alors que les routes commandes doivent rattacher `Order.userId` en session tout en laissant passer les invités. `@Public()` reste utilisé sur les routes `/auth/*` publiques, `/health`, `/ready`, webhook Bictorys, `/dev/payments/*` et `/tickets/*`.
+- **CSRF (§4.2)** : vérifié dans `OpaqueSessionProvider` et explicitement dans `/auth/refresh` et `/auth/logout` (`@Public()` court-circuite le provider) pour les mutations par cookie : `Origin` normalisé dans `CORS_ORIGINS`, ou à défaut `Sec-Fetch-Site ∈ {same-origin, none}` ; sinon `403 CSRF_FORBIDDEN`. Bearer exempt.
+- **Emails de secrets (§4.6 choix 1)** : envoi direct post-commit via `MailerPort` sans événement Outbox (aucun secret en clair dans `OutboxEvent.payload`, `AuditLog` ou les logs). `AUTH_TOKEN_SECRET` optionnel (>= 32 caractères) ajoute un HMAC-SHA256 sur les `AuthToken.tokenHash` ; `APP_PUBLIC_URL` (optionnel, défaut `APP_URL`) construit les liens.
+- **Sous-lot 1b (livré)** : Google OAuth (`AuthProvider.GOOGLE`, `AuthAccount`) : `GET /auth/google` (state + nonce + PKCE, cookie court HMAC `eventflow_oauth`), `GET /auth/google/callback` (vérification state/nonce/PKCE, échange code serveur-à-serveur, liaison par `sub`, liaison email uniquement si `email_verified=true`, sinon `EMAIL_ALREADY_IN_USE_UNVERIFIED`), `POST /auth/google/exchange` (code d’échange one-time 60 s stocké côté Redis, renvoie la session opaque + pose le cookie). Même session opaque/révocable que le login email/mot de passe.
 
 ### 4.1 Packages et intégration NestJS 12
 
@@ -741,7 +748,7 @@ graph LR
 | Jalon | Contenu | Valeur métier livrée | Peut démarrer après |
 | --- | --- | --- | --- |
 | **M1 (Phase 0 livrée)** | Phase 0 | Achat fiable (promos limitées sans survente, commandes gratuites, ventes datées, commissions figées), remboursements partiels/totaux cohérents (`Payment`, `Refund`, `RefundTicket`, `Order`, `Ticket`, stock) via `PaymentsService.requestRefund` (sans route HTTP avant Phase 2), emails d'expiration/annulation/remboursement, route PDF par commande. | **Livré** — les 6 gates passent au vert. |
-| **M2** | Phase 1 (email/password + sessions ; 1b Google en sous-lot) | Comptes clients et agents, sessions révocables, rattachement `Order.userId`, consultation « mes commandes », conservation totale du mode invité. | M1. |
+| **M2 (Phase 1 livrée)** | Phase 1 (email/password + sessions) + 1b Google OAuth | Comptes clients et agents, sessions opaques révocables (`AuthSession`, vérification DB à chaque requête), rattachement `Order.userId`, double accès commandes session / token invité, consultation « mes commandes », conservation totale du mode invité, connexion Google (state/nonce/PKCE + code d’échange court). | **Livré** — les 6 gates passent au vert (M2 + 1b). |
 | **M3** | Phase 2 + Phase 3 | Création d'organisateur, validation plateforme, gestion d'équipe par invitation sécurisée, back-office complet (événements, tarifs, codes promo), publication et annulation d'événement avec remboursement automatisé, exposition HTTP des remboursements protégés. | M2. |
 | **M4** | Phase 4 | Accueil du public à l'événement : scan QR multi-agents sans double entrée possible, historique, stats, gestion des noms de participants et export CSV sécurisé. | M3 (ou M2 pour le code du scan, testé plus simplement sur données seed — recommandé après M3 pour des tests e2e naturels). |
 | **M5** | Phase 5a (5b ensuite si Bictorys le permet) | Suivi du chiffre d'affaires net, demandes de reversement Wave/OM sans double paiement possible, validation finance et notifications. | M3 (et M4 pour un lot complet). |
@@ -766,5 +773,4 @@ Les décisions **1 à 4** (celles relevant de Phase 0 / M1) ont été tranchées
 4. **Visibilité `PRIVATE` des événements — tranché V1** : refusés sur le checkout public (`409 EVENT_NOT_PUBLIC`), non achetables en V1 (pas de liens privés signés pour l'instant).
 5. **Reversements (`Payout`)** (à trancher pour Phase 5) :
    - *Recommandé* : V1 = demande de payout sur des commandes entières non encore reversées (solde complet ou sélection explicite `orderIds`) par `OWNER`, exécution manuelle/validée par l'admin plateforme avec référence Wave/OM saisie et contrôle d'unicité (`mark-succeeded`) ; automatisation API Bictorys (5b) seulement après confirmation des droits de transfert du compte Bictorys.
-6. **Authentification Google OAuth (Phase 1b)** (à trancher pour Phase 1b) :
-   - *Recommandé* : livrer email/mot de passe + sessions d'abord (M2), puis Google OAuth juste après M2 ou en parallèle de M3 si la priorité client est de se connecter avec Google dès l'ouverture.
+6. **Authentification Google OAuth (Phase 1b)** — **tranché et livré** : email/mot de passe + sessions opaques (M2) puis Google OAuth (1b) livrés. Google utilise `AuthProvider.GOOGLE` + `AuthAccount` (liaison par `sub`, liaison email uniquement si `email_verified=true`), `state`/`nonce`/PKCE + code d’échange court one-time (60 s), et réutilise la même `AuthSession` opaque/révocable.

@@ -1,4 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
+import { Public } from '@nestjs/authentication';
 import {
   HealthCheck,
   HealthCheckResult,
@@ -22,12 +23,14 @@ export class HealthController {
   ) {}
 
   @Get('health')
+  @Public()
   @SkipThrottle()
   liveness(): { status: 'ok'; uptimeSeconds: number } {
     return { status: 'ok', uptimeSeconds: Math.floor(process.uptime()) };
   }
 
   @Get('ready')
+  @Public()
   @SkipThrottle()
   @HealthCheck()
   readiness(): Promise<HealthCheckResult> {
